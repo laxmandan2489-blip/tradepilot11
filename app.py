@@ -1,7 +1,6 @@
 """
-TradePilot11 - Unified FastAPI Mobile Web Dashboard + Telegram Bot Server
-Runs both the phone-friendly Web Dashboard AND the Telegram Bot in a single process.
-Works locally on Windows 11 (START_WINDOWS.bat) AND 24/7 Free on Render / Hugging Face Spaces.
+TradePilot11 v2.0 - Unified FastAPI Mobile Web Dashboard + Telegram Bot Server
+Registers Telegram slash `/` commands automatically on startup!
 """
 
 from __future__ import annotations
@@ -11,14 +10,13 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from telegram_bot import build_telegram_application, daily_session_scheduler
 from skills_11 import (
     load_journal,
     load_settings,
@@ -27,12 +25,14 @@ from skills_11 import (
     save_settings,
     scan_watchlist,
 )
+from strategies import check_market_session_status
 from symbol_resolver import (
     add_to_watchlist,
     load_watchlist,
     remove_from_watchlist,
     resolve_symbol,
 )
+from telegram_bot import build_telegram_application, daily_session_scheduler, register_bot_commands
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -51,10 +51,11 @@ async def lifespan(app: FastAPI):
     if bot_app is not None:
         try:
             await bot_app.initialize()
+            await register_bot_commands(bot_app)
             await bot_app.start()
             await bot_app.updater.start_polling(drop_pending_updates=True)
             scheduler_task = asyncio.create_task(daily_session_scheduler(bot_app))
-            logger.info("Telegram bot polling + daily session scheduler started.")
+            logger.info("Telegram bot polling + slash menu + scheduler started.")
         except Exception as exc:
             logger.error("Failed to start Telegram bot: %s", exc)
     yield
@@ -69,7 +70,7 @@ async def lifespan(app: FastAPI):
             pass
 
 
-app = FastAPI(title="TradePilot11 — AI Trading Assistant", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="TradePilot11 v2.0 — AI Trading Assistant", version="2.0.0", lifespan=lifespan)
 
 
 class AddSymbolRequest(BaseModel):
@@ -102,12 +103,15 @@ async def dashboard():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "TradePilot11", "telegram_active": bot_app is not None}
+    return {"status": "ok", "service": "TradePilot11 v2.0", "telegram_active": bot_app is not None}
 
 
 @app.get("/api/watchlist")
 async def api_watchlist():
-    return {"watchlist": load_watchlist()}
+    items = load_watchlist()
+    for item in items:
+        item["session"] = check_market_session_status(item)
+    return {"watchlist": items}
 
 
 @app.post("/api/add")
@@ -133,8 +137,7 @@ async def api_scan(
     top_n: int = Query(default=3, ge=1, le=10),
 ):
     watchlist = load_watchlist()
-    result = await asyncio.to_thread(scan_watchlist, watchlist, timeframe, top_n, True)
-    return result
+    return await asyncio.to_thread(scan_watchlist, watchlist, timeframe, top_n, True)
 
 
 @app.get("/api/analyze/{query}")
@@ -145,8 +148,7 @@ async def api_analyze_single(
     asset = resolve_symbol(query)
     if not asset:
         raise HTTPException(status_code=404, detail=f"Symbol '{query}' could not be resolved.")
-    result = await asyncio.to_thread(run_full_11_skill_analysis, asset, timeframe)
-    return result
+    return await asyncio.to_thread(run_full_11_skill_analysis, asset, timeframe)
 
 
 @app.get("/api/settings")
@@ -167,8 +169,7 @@ async def api_get_journal():
 
 @app.post("/api/paper-trade")
 async def api_log_paper_trade(req: PaperTradeRequest):
-    saved = save_paper_trade(req.model_dump())
-    return {"ok": True, "trade": saved}
+    return {"ok": True, "trade": save_paper_trade(req.model_dump())}
 
 
 if __name__ == "__main__":

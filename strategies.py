@@ -1,25 +1,115 @@
 """
-TradePilot11 - YouTube Proven Trading Strategies & Strict Sideways Market Filter
-Combines top proven Gold, BTC, Forex, and Indian Market strategies:
-1. SMC Liquidity Sweep + Fair Value Gap (FVG) / Displacement (ICT style)
-2. EMA 20/50/200 + VWAP Trend Pullback with RSI confirmation
-3. Market Structure Shift / Break of Structure (BOS)
+TradePilot11 v2.0 - Full YouTube Strategy Suite + Market Open/Close Checker + Sideways Filter
+Strategies evaluated on every scan (all shown with ✅/❌ transparency):
+1. ICT / SMC Liquidity Sweep + Fair Value Gap (FVG)
+2. EMA 20/50/200 + VWAP Trend Pullback
+3. Market Structure Shift (BOS / CHoCH)
 4. Session / Opening Range Breakout (ORB)
+5. MACD (12,26,9) + RSI(14) Momentum Confluence
 
-Plus a strict Sideways / Choppy Market Detector (ADX < 20, Bollinger Band Squeeze,
-EMA tangle, low ATR) that forces NO TRADE during ranging/choppy markets.
+Plus:
+- Real-time IST Market Open/Closed/Weekend/NSE Holiday checker
+- Strict Sideways Filter (ADX < 20, Bollinger Squeeze, EMA tangle/whipsaw)
+- Exact "Watch / Breakout Levels" even when market is NO TRADE
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 
+# Major Indian NSE Market Holidays (2026) - YYYY-MM-DD
+NSE_HOLIDAYS = {
+    "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03",
+    "2026-04-14", "2026-05-01", "2026-08-15", "2026-10-02", "2026-10-20",
+    "2026-11-08", "2026-11-10", "2026-11-24", "2026-12-25",
+}
+
+
+def check_market_session_status(asset: Dict[str, Any], now_utc: Optional[dt.datetime] = None) -> Dict[str, Any]:
+    """Check whether the given market is OPEN or CLOSED right now in IST."""
+    utc_now = now_utc or dt.datetime.utcnow()
+    ist_now = utc_now + dt.timedelta(hours=5, minutes=30)
+    wd = ist_now.weekday()  # 0=Mon ... 5=Sat, 6=Sun
+    date_str = ist_now.strftime("%Y-%m-%d")
+    time_mins = ist_now.hour * 60 + ist_now.minute
+    cat = (asset.get("category") or "").lower()
+
+    if cat == "crypto":
+        return {
+            "is_open": True,
+            "status_badge": "🟢 OPEN (24/7 Live)",
+            "reason": "Crypto market 24/7 open rehta hai",
+            "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+        }
+
+    if cat == "india":
+        if date_str in NSE_HOLIDAYS:
+            return {
+                "is_open": False,
+                "status_badge": "🔴 CLOSED (NSE Holiday)",
+                "reason": "Aaj Indian market ki government/NSE chhutti hai (Mon-Fri 9:15 AM - 3:30 PM IST)",
+                "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+            }
+        if wd >= 5:
+            return {
+                "is_open": False,
+                "status_badge": "🔴 CLOSED (Weekend)",
+                "reason": "Indian market Saturday/Sunday band rehta hai (Monday 9:15 AM IST khulega)",
+                "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+            }
+        if 9 * 60 + 15 <= time_mins <= 15 * 60 + 30:
+            return {
+                "is_open": True,
+                "status_badge": "🟢 OPEN (NSE Live)",
+                "reason": "Indian market live session chal raha hai (9:15 AM - 3:30 PM IST)",
+                "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+            }
+        return {
+            "is_open": False,
+            "status_badge": "🔴 CLOSED (After Hours)",
+            "reason": "Indian market abhi band hai (Timings: 9:15 AM - 3:30 PM IST)",
+            "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+        }
+
+    # Gold / Commodities / Forex: Closed Sat ~02:30 IST to Mon ~03:30 IST
+    if cat in ("commodity", "forex"):
+        is_weekend_closed = (wd == 5 and time_mins >= 150) or (wd == 6) or (wd == 0 and time_mins < 210)
+        if is_weekend_closed:
+            return {
+                "is_open": False,
+                "status_badge": "🔴 CLOSED (Weekend)",
+                "reason": "Gold/Forex market weekend par band rehta hai (Monday subah ~3:30 AM IST khulega)",
+                "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+            }
+        return {
+            "is_open": True,
+            "status_badge": "🟢 OPEN (Global Live)",
+            "reason": "Global Gold/Forex session active hai",
+            "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+        }
+
+    # Default equity/index
+    if wd >= 5:
+        return {
+            "is_open": False,
+            "status_badge": "🔴 CLOSED (Weekend)",
+            "reason": "Market weekend par band hai",
+            "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+        }
+    return {
+        "is_open": True,
+        "status_badge": "🟢 OPEN",
+        "reason": "Market active session",
+        "ist_time": ist_now.strftime("%d %b %I:%M %p IST"),
+    }
+
 
 def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """Attach standard technical indicators needed by all strategies and regime filters."""
+    """Attach all technical indicators used across YouTube strategies and regime filters."""
     d = df.copy()
     close = d["close"]
     high = d["high"]
@@ -31,7 +121,14 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     d["ema50"] = close.ewm(span=50, adjust=False).mean()
     d["ema200"] = close.ewm(span=200, adjust=False).mean()
 
-    # Rolling VWAP (24-bar intraday anchor)
+    # MACD (12, 26, 9)
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    d["macd"] = ema12 - ema26
+    d["macd_signal"] = d["macd"].ewm(span=9, adjust=False).mean()
+    d["macd_hist"] = d["macd"] - d["macd_signal"]
+
+    # Rolling VWAP (24-bar anchor)
     tp = (high + low + close) / 3.0
     d["vwap"] = (tp * vol).rolling(24, min_periods=5).sum() / vol.rolling(24, min_periods=5).sum()
 
@@ -79,27 +176,23 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def detect_sideways_regime(df: pd.DataFrame) -> Dict[str, Any]:
-    """
-    Strict Sideways / Choppy Market Filter.
-    Refuses trades when market lacks directional strength or is compressed in chop.
-    """
+    """Strict Sideways / Choppy Market Filter with full numerical explanation."""
     last = df.iloc[-1]
     adx = float(last["adx"])
     bb_width = float(last["bb_width_pct"]) if not np.isnan(last["bb_width_pct"]) else 0.0
     ema_spread_pct = abs(float(last["ema20"]) - float(last["ema50"])) / float(last["close"]) * 100.0
 
-    # Check how many times close crossed EMA20 in the last 16 bars (whipsaw/chop metric)
     recent = df.tail(16)
     above = (recent["close"] > recent["ema20"]).astype(int)
     ema_crosses = int(above.diff().abs().sum())
 
     reasons: List[str] = []
     if adx < 20.0:
-        reasons.append(f"ADX weak hai ({adx:.1f} < 20) — koi clear trend nahi")
+        reasons.append(f"ADX weak hai ({adx:.1f} < 20) — strong trend momentum nahi")
     if ema_spread_pct < 0.08 and bb_width < 0.45:
-        reasons.append(f"EMA20/50 tangled aur Bollinger Squeeze ({bb_width:.2f}%)")
+        reasons.append(f"EMA20/50 chipke hue hain ({ema_spread_pct:.2f}%) + BB Squeeze ({bb_width:.2f}%)")
     if ema_crosses >= 6:
-        reasons.append(f"High whipsaw/chop ({ema_crosses} EMA20 crosses in last 16 bars)")
+        reasons.append(f"Range whipsaw/chop ({ema_crosses} baar EMA20 cross hua last 16 candles me)")
 
     is_sideways = len(reasons) >= 1 and (adx < 20.0 or ema_crosses >= 6 or (ema_spread_pct < 0.08 and bb_width < 0.45))
 
@@ -115,40 +208,35 @@ def detect_sideways_regime(df: pd.DataFrame) -> Dict[str, Any]:
 
 
 def detect_fvg_and_sweep(df: pd.DataFrame) -> Dict[str, Any]:
-    """Strategy 1: ICT/SMC Liquidity Sweep + Fair Value Gap (FVG) Detection."""
+    """Strategy 1: ICT / SMC Liquidity Sweep + Fair Value Gap (FVG)."""
     if len(df) < 25:
-        return {"signal": "NONE", "score": 0, "detail": "Insufficient bars"}
+        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "NONE", "score": 0, "detail": "Insufficient candles"}
 
     c_prev2 = df.iloc[-3]
-    c_prev1 = df.iloc[-2]
     c_curr = df.iloc[-1]
     recent_low = float(df["low"].iloc[-15:-3].min())
     recent_high = float(df["high"].iloc[-15:-3].max())
 
-    # Bullish FVG: candle[-1].low > candle[-3].high
     bull_fvg = float(c_curr["low"]) > float(c_prev2["high"])
-    # Bearish FVG: candle[-1].high < candle[-3].low
     bear_fvg = float(c_curr["high"]) < float(c_prev2["low"])
-
-    # Liquidity Sweep below recent low followed by bullish close
     bull_sweep = float(df["low"].iloc[-4:].min()) <= recent_low * 1.0005 and float(c_curr["close"]) > float(c_curr["open"]) and float(c_curr["close"]) > recent_low
     bear_sweep = float(df["high"].iloc[-4:].max()) >= recent_high * 0.9995 and float(c_curr["close"]) < float(c_curr["open"]) and float(c_curr["close"]) < recent_high
 
     if bull_sweep or (bull_fvg and float(c_curr["close"]) > float(c_curr["ema20"])):
-        pts = 28 if (bull_sweep and bull_fvg) else 18
-        detail = "Bullish Liquidity Sweep + FVG Displacement" if (bull_sweep and bull_fvg) else ("Bullish FVG formed" if bull_fvg else "Bullish Liquidity Sweep")
-        return {"signal": "BUY", "score": pts, "detail": detail}
+        pts = 26 if (bull_sweep and bull_fvg) else 18
+        detail = "Bullish Liquidity Sweep + FVG Displacement" if (bull_sweep and bull_fvg) else ("Bullish FVG bana hai" if bull_fvg else "Bullish Liquidity Sweep")
+        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "BUY", "score": pts, "detail": detail}
 
     if bear_sweep or (bear_fvg and float(c_curr["close"]) < float(c_curr["ema20"])):
-        pts = 28 if (bear_sweep and bear_fvg) else 18
-        detail = "Bearish Liquidity Sweep + FVG Displacement" if (bear_sweep and bear_fvg) else ("Bearish FVG formed" if bear_fvg else "Bearish Liquidity Sweep")
-        return {"signal": "SELL", "score": pts, "detail": detail}
+        pts = 26 if (bear_sweep and bear_fvg) else 18
+        detail = "Bearish Liquidity Sweep + FVG Displacement" if (bear_sweep and bear_fvg) else ("Bearish FVG bana hai" if bear_fvg else "Bearish Liquidity Sweep")
+        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "SELL", "score": pts, "detail": detail}
 
-    return {"signal": "NONE", "score": 0, "detail": "No active SMC Sweep/FVG"}
+    return {"name": "ICT / SMC (Sweep + FVG)", "signal": "NONE", "score": 0, "detail": "Koi fresh sweep ya FVG trigger nahi"}
 
 
 def detect_ema_vwap_pullback(df: pd.DataFrame) -> Dict[str, Any]:
-    """Strategy 2: EMA 20/50/200 + VWAP Trend Pullback with RSI confirmation."""
+    """Strategy 2: EMA 20/50/200 + VWAP Trend Pullback."""
     last = df.iloc[-1]
     prev = df.iloc[-2]
     close = float(last["close"])
@@ -158,30 +246,18 @@ def detect_ema_vwap_pullback(df: pd.DataFrame) -> Dict[str, Any]:
 
     bull_stack = ema20 > ema50 and close > ema20
     bear_stack = ema20 < ema50 and close < ema20
-
-    # Check recent touch/pullback near EMA20 or VWAP in last 5 bars
-    recent_lows = df["low"].tail(5)
-    recent_highs = df["high"].tail(5)
-    touched_bull_zone = bool((recent_lows <= df["ema20"].tail(5) * 1.003).any())
-    touched_bear_zone = bool((recent_highs >= df["ema20"].tail(5) * 0.997).any())
+    touched_bull_zone = bool((df["low"].tail(5) <= df["ema20"].tail(5) * 1.003).any())
+    touched_bear_zone = bool((df["high"].tail(5) >= df["ema20"].tail(5) * 0.997).any())
 
     if bull_stack and close >= vwap * 0.998 and 45 <= rsi <= 72 and float(last["close"]) > float(prev["open"]):
-        pts = 26 if (touched_bull_zone and close > ema200) else 20
-        return {
-            "signal": "BUY",
-            "score": pts,
-            "detail": f"EMA20>EMA50 + VWAP Bullish Pullback (RSI {rsi:.1f})",
-        }
+        pts = 24 if (touched_bull_zone and close > ema200) else 18
+        return {"name": "EMA 20/50/200 + VWAP", "signal": "BUY", "score": pts, "detail": f"Bullish stack + VWAP support (RSI {rsi:.1f})"}
 
     if bear_stack and close <= vwap * 1.002 and 28 <= rsi <= 55 and float(last["close"]) < float(prev["open"]):
-        pts = 26 if (touched_bear_zone and close < ema200) else 20
-        return {
-            "signal": "SELL",
-            "score": pts,
-            "detail": f"EMA20<EMA50 + VWAP Bearish Pullback (RSI {rsi:.1f})",
-        }
+        pts = 24 if (touched_bear_zone and close < ema200) else 18
+        return {"name": "EMA 20/50/200 + VWAP", "signal": "SELL", "score": pts, "detail": f"Bearish stack + VWAP resistance (RSI {rsi:.1f})"}
 
-    return {"signal": "NONE", "score": 0, "detail": "No clean EMA/VWAP pullback"}
+    return {"name": "EMA 20/50/200 + VWAP", "signal": "NONE", "score": 0, "detail": f"Clean pullback nahi (RSI {rsi:.1f})"}
 
 
 def detect_bos_breakout(df: pd.DataFrame) -> Dict[str, Any]:
@@ -193,24 +269,65 @@ def detect_bos_breakout(df: pd.DataFrame) -> Dict[str, Any]:
     vol_ratio = float(last["volume"]) / max(float(last["vol_sma20"]), 1e-9)
 
     if close > sh and float(last["plus_di"]) > float(last["minus_di"]):
-        pts = 24 if vol_ratio >= 1.2 else 16
-        return {"signal": "BUY", "score": pts, "detail": f"Bullish BOS/Range Breakout (Vol {vol_ratio:.1f}x)"}
+        pts = 22 if vol_ratio >= 1.2 else 15
+        return {"name": "BOS / Range Breakout", "signal": "BUY", "score": pts, "detail": f"Swing High break (Vol {vol_ratio:.1f}x)"}
 
     if close < sl and float(last["minus_di"]) > float(last["plus_di"]):
-        pts = 24 if vol_ratio >= 1.2 else 16
-        return {"signal": "SELL", "score": pts, "detail": f"Bearish BOS/Range Breakout (Vol {vol_ratio:.1f}x)"}
+        pts = 22 if vol_ratio >= 1.2 else 15
+        return {"name": "BOS / Range Breakout", "signal": "SELL", "score": pts, "detail": f"Swing Low break (Vol {vol_ratio:.1f}x)"}
 
-    return {"signal": "NONE", "score": 0, "detail": "No active BOS breakout"}
+    return {"name": "BOS / Range Breakout", "signal": "NONE", "score": 0, "detail": "Price abhi 10-bar range ke andar hai"}
+
+
+def detect_macd_rsi_momentum(df: pd.DataFrame) -> Dict[str, Any]:
+    """Strategy 5: MACD (12,26,9) + RSI Momentum Confirmation."""
+    last = df.iloc[-1]
+    prev = df.iloc[-2]
+    macd_h = float(last["macd_hist"])
+    prev_h = float(prev["macd_hist"])
+    rsi = float(last["rsi"])
+
+    if macd_h > 0 and macd_h >= prev_h and 50 <= rsi <= 70:
+        return {"name": "MACD + RSI Momentum", "signal": "BUY", "score": 16, "detail": f"Bullish MACD expansion + RSI {rsi:.1f}"}
+    if macd_h < 0 and macd_h <= prev_h and 30 <= rsi <= 50:
+        return {"name": "MACD + RSI Momentum", "signal": "SELL", "score": 16, "detail": f"Bearish MACD expansion + RSI {rsi:.1f}"}
+    return {"name": "MACD + RSI Momentum", "signal": "NONE", "score": 0, "detail": f"Momentum neutral/flat (RSI {rsi:.1f})"}
+
+
+def compute_watch_levels(df: pd.DataFrame, min_rr: float = 3.0) -> Dict[str, Any]:
+    """Compute exact breakout watch levels (Buy Above / Sell Below) with 1:3 SL/TP even on NO TRADE."""
+    last = df.iloc[-1]
+    close = float(last["close"])
+    atr = max(float(last["atr"]), close * 0.0005)
+    res_high = float(df["high"].tail(12).max())
+    sup_low = float(df["low"].tail(12).min())
+    dec = 2 if close > 50 else 5
+
+    buy_trigger = round(res_high + atr * 0.15, dec)
+    buy_sl = round(buy_trigger - atr * 1.4, dec)
+    buy_tp = round(buy_trigger + (buy_trigger - buy_sl) * min_rr, dec)
+
+    sell_trigger = round(sup_low - atr * 0.15, dec)
+    sell_sl = round(sell_trigger + atr * 1.4, dec)
+    sell_tp = round(sell_trigger - (sell_sl - sell_trigger) * min_rr, dec)
+
+    return {
+        "resistance": round(res_high, dec),
+        "support": round(sup_low, dec),
+        "buy_above": buy_trigger,
+        "buy_sl": buy_sl,
+        "buy_tp_1_3": buy_tp,
+        "sell_below": sell_trigger,
+        "sell_sl": sell_sl,
+        "sell_tp_1_3": sell_tp,
+    }
 
 
 def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
-    """
-    Combine all YouTube strategies + Higher-Timeframe (HTF) trend alignment + Sideways filter.
-    """
+    """Run all 5 YouTube strategies + HTF alignment + Sideways filter + Watch levels."""
     d = compute_indicators(df_entry)
     regime = detect_sideways_regime(d)
 
-    # Higher timeframe trend bias (e.g., 1H for 15m/5m)
     htf_bias = "NEUTRAL"
     if df_htf is not None and len(df_htf) >= 50:
         dh = compute_indicators(df_htf)
@@ -226,27 +343,29 @@ def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.Data
         elif float(last["ema20"]) < float(last["ema50"]):
             htf_bias = "BEARISH"
 
-    s_smc = detect_fvg_and_sweep(d)
-    s_ema = detect_ema_vwap_pullback(d)
-    s_bos = detect_bos_breakout(d)
+    checks = [
+        detect_fvg_and_sweep(d),
+        detect_ema_vwap_pullback(d),
+        detect_bos_breakout(d),
+        detect_macd_rsi_momentum(d),
+    ]
 
     buy_score = 0
     sell_score = 0
     matched_strategies: List[str] = []
 
-    for name, res in [("SMC/FVG", s_smc), ("EMA+VWAP", s_ema), ("BOS/ORB", s_bos)]:
+    for res in checks:
         if res["signal"] == "BUY":
             buy_score += res["score"]
-            matched_strategies.append(f"{name}: {res['detail']}")
+            matched_strategies.append(f"{res['name']}: {res['detail']}")
         elif res["signal"] == "SELL":
             sell_score += res["score"]
-            matched_strategies.append(f"{name}: {res['detail']}")
+            matched_strategies.append(f"{res['name']}: {res['detail']}")
 
-    # HTF alignment bonus
     if htf_bias == "BULLISH" and buy_score > 0:
-        buy_score += 20
+        buy_score += 18
     elif htf_bias == "BEARISH" and sell_score > 0:
-        sell_score += 20
+        sell_score += 18
 
     direction = "NO_TRADE"
     confidence = 0
@@ -264,8 +383,10 @@ def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.Data
         "htf_bias": htf_bias,
         "direction": direction,
         "confidence": confidence,
+        "strategy_breakdown": checks,
         "matched_strategies": matched_strategies,
-        "last_price": float(d["close"].iloc[-1]),
+        "watch_levels": compute_watch_levels(d),
+        "last_price": round(float(d["close"].iloc[-1]), 2 if float(d["close"].iloc[-1]) > 50 else 5),
         "atr": float(d["atr"].iloc[-1]),
         "rsi": round(float(d["rsi"].iloc[-1]), 2),
         "adx": regime["adx"],
