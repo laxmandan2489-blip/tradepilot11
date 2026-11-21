@@ -1,6 +1,5 @@
 """
-TradePilot11 v2.0 - Unified FastAPI Mobile Web Dashboard + Telegram Bot Server
-Registers Telegram slash `/` commands automatically on startup!
+TradePilot11 v3.0 - Pro Institutional Server (Telegram-First + Breaking News Auto-Radar + Dashboard)
 """
 
 from __future__ import annotations
@@ -26,13 +25,13 @@ from skills_11 import (
     scan_watchlist,
 )
 from strategies import check_market_session_status
-from symbol_resolver import (
-    add_to_watchlist,
-    load_watchlist,
-    remove_from_watchlist,
-    resolve_symbol,
+from symbol_resolver import add_to_watchlist, load_watchlist, remove_from_watchlist, resolve_symbol
+from telegram_bot import (
+    breaking_news_auto_pusher,
+    build_telegram_application,
+    daily_session_scheduler,
+    register_bot_commands,
 )
-from telegram_bot import build_telegram_application, daily_session_scheduler, register_bot_commands
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -42,11 +41,12 @@ WEB_DIR = Path(__file__).resolve().parent
 
 bot_app = None
 scheduler_task = None
+news_task = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global bot_app, scheduler_task
+    global bot_app, scheduler_task, news_task
     bot_app = build_telegram_application()
     if bot_app is not None:
         try:
@@ -55,12 +55,14 @@ async def lifespan(app: FastAPI):
             await bot_app.start()
             await bot_app.updater.start_polling(drop_pending_updates=True)
             scheduler_task = asyncio.create_task(daily_session_scheduler(bot_app))
-            logger.info("Telegram bot polling + slash menu + scheduler started.")
+            news_task = asyncio.create_task(breaking_news_auto_pusher(bot_app))
+            logger.info("TradePilot11 v3.0: Telegram bot + Slash Menu + Session Scheduler + Breaking News Radar started.")
         except Exception as exc:
             logger.error("Failed to start Telegram bot: %s", exc)
     yield
-    if scheduler_task:
-        scheduler_task.cancel()
+    for t in (scheduler_task, news_task):
+        if t:
+            t.cancel()
     if bot_app is not None:
         try:
             await bot_app.updater.stop()
@@ -70,7 +72,7 @@ async def lifespan(app: FastAPI):
             pass
 
 
-app = FastAPI(title="TradePilot11 v2.0 — AI Trading Assistant", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="TradePilot11 v3.0 — Pro Institutional AI Trading Bot", version="3.0.0", lifespan=lifespan)
 
 
 class AddSymbolRequest(BaseModel):
@@ -97,13 +99,12 @@ class PaperTradeRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard():
-    index_file = WEB_DIR / "index.html"
-    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+    return HTMLResponse((WEB_DIR / "index.html").read_text(encoding="utf-8"))
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "TradePilot11 v2.0", "telegram_active": bot_app is not None}
+    return {"status": "ok", "service": "TradePilot11 v3.0 Pro", "telegram_active": bot_app is not None}
 
 
 @app.get("/api/watchlist")
@@ -125,29 +126,21 @@ async def api_add_symbol(req: AddSymbolRequest):
 
 @app.delete("/api/remove/{symbol_id}")
 async def api_remove_symbol(symbol_id: str):
-    ok = remove_from_watchlist(symbol_id)
-    if not ok:
-        raise HTTPException(status_code=404, detail="Symbol not found in watchlist")
+    if not remove_from_watchlist(symbol_id):
+        raise HTTPException(status_code=404, detail="Symbol not found")
     return {"ok": True, "removed": symbol_id}
 
 
 @app.get("/api/scan")
-async def api_scan(
-    timeframe: str = Query(default="15m", pattern="^(5m|15m|1h|4h)$"),
-    top_n: int = Query(default=3, ge=1, le=10),
-):
-    watchlist = load_watchlist()
-    return await asyncio.to_thread(scan_watchlist, watchlist, timeframe, top_n, True)
+async def api_scan(timeframe: str = Query(default="15m", pattern="^(5m|15m|1h|4h)$"), top_n: int = Query(default=3, ge=1, le=10)):
+    return await asyncio.to_thread(scan_watchlist, load_watchlist(), timeframe, top_n, True)
 
 
 @app.get("/api/analyze/{query}")
-async def api_analyze_single(
-    query: str,
-    timeframe: str = Query(default="15m", pattern="^(5m|15m|1h|4h)$"),
-):
+async def api_analyze_single(query: str, timeframe: str = Query(default="15m", pattern="^(5m|15m|1h|4h)$")):
     asset = resolve_symbol(query)
     if not asset:
-        raise HTTPException(status_code=404, detail=f"Symbol '{query}' could not be resolved.")
+        raise HTTPException(status_code=404, detail=f"Symbol '{query}' not found.")
     return await asyncio.to_thread(run_full_11_skill_analysis, asset, timeframe)
 
 
@@ -158,8 +151,7 @@ async def api_get_settings():
 
 @app.post("/api/settings")
 async def api_update_settings(req: SettingsUpdate):
-    updates = {k: v for k, v in req.model_dump().items() if v is not None}
-    return save_settings(updates)
+    return save_settings({k: v for k, v in req.model_dump().items() if v is not None})
 
 
 @app.get("/api/journal")
@@ -175,5 +167,4 @@ async def api_log_paper_trade(req: PaperTradeRequest):
 if __name__ == "__main__":
     import uvicorn
 
-    port = int(os.getenv("PORT", "8000"))
-    uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False)
+    uvicorn.run("app:app", host="0.0.0.0", port=int(os.getenv("PORT", "8000")), reload=False)

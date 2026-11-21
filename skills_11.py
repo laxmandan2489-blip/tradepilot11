@@ -1,17 +1,14 @@
 """
-TradePilot11 v2.0 - Complete 11-Skill Day Trading Engine
-Adapted from Jakeschincariol/day-trader-skill for Gold, Bitcoin, Indian Market, and Forex.
-Now includes:
-- Live Market OPEN / CLOSED (Weekend / NSE Holiday / After Hours) detection
-- Full transparent 11-skill audit + 5 YouTube strategy checklist on EVERY scan (even NO TRADE)
-- Exact Breakout Watch Levels (Buy Above / Sell Below + 1:3 SL/TP) when waiting in sideways markets
-- Demo/Sample BUY 1:3 Trade Card generator (/demo) so user can inspect exact format anytime
+TradePilot11 v3.0 - Pro Institutional 11-Skill Engine
+Integrates 3-Month (90-Day) Wyckoff + ICT Premium/Discount Top-Down Macro Analysis
+with 15m/5m YouTube strategies, 10,000-replay Time Machine, and 1:3 R:R Risk Gate.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -19,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from market_data import fetch_candles, fetch_yahoo_news, generate_synthetic_candles
-from strategies import check_market_session_status, evaluate_youtube_strategies
+from strategies import analyze_3month_macro, check_market_session_status, evaluate_youtube_strategies
 
 DATA_DIR = Path(__file__).resolve().parent
 JOURNAL_FILE = DATA_DIR / "paper_journal.json"
@@ -100,11 +97,7 @@ def skill_02_news(asset: Dict[str, Any], allow_network: bool = True) -> Dict[str
         return {"headlines": [], "high_impact_warning": False, "warning_detail": "Offline test mode"}
     sym = asset.get("yahoo_symbol") or asset.get("id", "")
     headlines = fetch_yahoo_news(sym, max_items=5)
-    flagged = []
-    for h in headlines:
-        title_l = h.get("title", "").lower()
-        if any(k in title_l for k in HIGH_IMPACT_KEYWORDS):
-            flagged.append(h["title"])
+    flagged = [h["title"] for h in headlines if any(k in h.get("title", "").lower() for k in HIGH_IMPACT_KEYWORDS)]
     return {
         "headlines": headlines[:3],
         "high_impact_warning": len(flagged) > 0,
@@ -147,26 +140,11 @@ def skill_04_exit(df: pd.DataFrame, direction: str, min_rr: float = 3.0) -> Dict
 
 
 def skill_05_timemachine(
-    df: pd.DataFrame,
-    direction: str,
-    entry: float,
-    stop_loss: Optional[float],
-    take_profit: Optional[float],
-    n_simulations: int = 10000,
-    horizon_bars: int = 24,
-    seed: int = 19,
+    df: pd.DataFrame, direction: str, entry: float, stop_loss: Optional[float], take_profit: Optional[float],
+    n_simulations: int = 10000, horizon_bars: int = 24, seed: int = 19,
 ) -> Dict[str, Any]:
     if direction == "NO_TRADE" or stop_loss is None or take_profit is None or len(df) < 40:
-        return {
-            "simulations": 0,
-            "target_first_pct": 0.0,
-            "stop_first_pct": 0.0,
-            "open_at_close_pct": 100.0,
-            "expected_r": 0.0,
-            "hist_trades": 0,
-            "hist_win_rate_pct": 0.0,
-            "verdict": "SKIPPED (Trade trigger nahi hua)",
-        }
+        return {"simulations": 0, "target_first_pct": 0.0, "stop_first_pct": 0.0, "open_at_close_pct": 100.0, "expected_r": 0.0, "hist_trades": 0, "hist_win_rate_pct": 0.0, "verdict": "SKIPPED (Trade trigger nahi hua)"}
 
     returns = df["close"].pct_change().dropna().tail(180).to_numpy()
     if len(returns) < 20:
@@ -176,17 +154,11 @@ def skill_05_timemachine(
     sampled = rng.choice(returns, size=(n_simulations, horizon_bars), replace=True)
     paths = entry * np.cumprod(1.0 + sampled, axis=1)
 
-    if direction == "BUY":
-        hit_tp = paths >= take_profit
-        hit_sl = paths <= stop_loss
-    else:
-        hit_tp = paths <= take_profit
-        hit_sl = paths >= stop_loss
+    hit_tp = (paths >= take_profit) if direction == "BUY" else (paths <= take_profit)
+    hit_sl = (paths <= stop_loss) if direction == "BUY" else (paths >= stop_loss)
 
-    tp_any = hit_tp.any(axis=1)
-    sl_any = hit_sl.any(axis=1)
-    tp_idx = np.where(tp_any, hit_tp.argmax(axis=1), horizon_bars + 1)
-    sl_idx = np.where(sl_any, hit_sl.argmax(axis=1), horizon_bars + 1)
+    tp_idx = np.where(hit_tp.any(axis=1), hit_tp.argmax(axis=1), horizon_bars + 1)
+    sl_idx = np.where(hit_sl.any(axis=1), hit_sl.argmax(axis=1), horizon_bars + 1)
 
     tp_first = (tp_idx < sl_idx).sum()
     sl_first = (sl_idx < tp_idx).sum()
@@ -200,8 +172,7 @@ def skill_05_timemachine(
     rr = abs(take_profit - entry) / max(risk, 1e-9)
     final_prices = paths[:, -1]
     open_r = (final_prices - entry) / max(risk, 1e-9) if direction == "BUY" else (entry - final_prices) / max(risk, 1e-9)
-    r_outcomes = np.where(tp_idx < sl_idx, rr, np.where(sl_idx < tp_idx, -1.0, open_r))
-    expected_r = float(np.mean(r_outcomes))
+    expected_r = float(np.mean(np.where(tp_idx < sl_idx, rr, np.where(sl_idx < tp_idx, -1.0, open_r))))
 
     hist_wins, hist_losses = 0, 0
     closes, highs, lows = df["close"].to_numpy(), df["high"].to_numpy(), df["low"].to_numpy()
@@ -234,25 +205,13 @@ def skill_05_timemachine(
 
     hist_total = hist_wins + hist_losses
     hist_wr = (hist_wins / hist_total * 100.0) if hist_total > 0 else 0.0
-
-    if expected_r > 0.15 or (tp_pct >= 26.0 and hist_wr >= 28.0):
-        verdict = "FAVORABLE EDGE (Tested Positive Expectancy)"
-    elif expected_r >= -0.05:
-        verdict = "BORDERLINE / COIN FLIP (Caution)"
-    else:
-        verdict = "NEGATIVE EDGE (Skip Recommended)"
+    verdict = "FAVORABLE EDGE (Tested Positive Expectancy)" if (expected_r > 0.15 or (tp_pct >= 26.0 and hist_wr >= 28.0)) else ("BORDERLINE / COIN FLIP (Caution)" if expected_r >= -0.05 else "NEGATIVE EDGE (Skip Recommended)")
 
     return {
-        "simulations": n_simulations,
-        "target_first_pct": round(tp_pct, 1),
-        "stop_first_pct": round(sl_pct, 1),
-        "open_at_close_pct": round(open_pct, 1),
-        "expected_r": round(expected_r, 2),
-        "hist_trades": hist_total,
-        "hist_wins": hist_wins,
-        "hist_losses": hist_losses,
-        "hist_win_rate_pct": round(hist_wr, 1),
-        "verdict": verdict,
+        "simulations": n_simulations, "target_first_pct": round(tp_pct, 1), "stop_first_pct": round(sl_pct, 1),
+        "open_at_close_pct": round(open_pct, 1), "expected_r": round(expected_r, 2),
+        "hist_trades": hist_total, "hist_wins": hist_wins, "hist_losses": hist_losses,
+        "hist_win_rate_pct": round(hist_wr, 1), "verdict": verdict,
     }
 
 
@@ -263,13 +222,7 @@ def skill_06_budget(entry: float, risk_distance: float, settings: Dict[str, Any]
     if risk_distance <= 0:
         return {"capital": round(capital, 2), "risk_pct": risk_pct, "max_loss_amount": round(max_loss_amount, 2), "position_units": 0.0, "notional_value": 0.0}
     units = max_loss_amount / risk_distance
-    return {
-        "capital": round(capital, 2),
-        "risk_pct": risk_pct,
-        "max_loss_amount": round(max_loss_amount, 2),
-        "position_units": round(units, 4),
-        "notional_value": round(units * entry, 2),
-    }
+    return {"capital": round(capital, 2), "risk_pct": risk_pct, "max_loss_amount": round(max_loss_amount, 2), "position_units": round(units, 4), "notional_value": round(units * entry, 2)}
 
 
 def skill_11_smartmoney(df: pd.DataFrame) -> Dict[str, Any]:
@@ -277,13 +230,9 @@ def skill_11_smartmoney(df: pd.DataFrame) -> Dict[str, Any]:
     vol_avg = float(df["vol_sma20"].iloc[-1]) if float(df["vol_sma20"].iloc[-1]) > 0 else 1.0
     max_vol_bar = recent.loc[recent["volume"].idxmax()]
     vol_spike = float(max_vol_bar["volume"]) / vol_avg
-    ob_bias = "BULLISH_OB" if float(max_vol_bar["close"]) >= float(max_vol_bar["open"]) else "BEARISH_OB"
-    return {
-        "volume_spike_x": round(vol_spike, 2),
-        "institutional_zone": round(float((max_vol_bar["open"] + max_vol_bar["close"]) / 2.0), 2),
-        "smart_money_bias": ob_bias,
-        "note": f"Institutional Volume {vol_spike:.1f}x ({ob_bias}) @ {round(float((max_vol_bar['open'] + max_vol_bar['close']) / 2.0), 2)}",
-    }
+    ob_bias = "BULLISH OB" if float(max_vol_bar["close"]) >= float(max_vol_bar["open"]) else "BEARISH OB"
+    zone = round(float((max_vol_bar["open"] + max_vol_bar["close"]) / 2.0), 2)
+    return {"volume_spike_x": round(vol_spike, 2), "institutional_zone": zone, "smart_money_bias": ob_bias, "note": f"Institutional Volume {vol_spike:.1f}x ({ob_bias}) @ {zone}"}
 
 
 def run_full_11_skill_analysis(
@@ -293,6 +242,7 @@ def run_full_11_skill_analysis(
     allow_network: bool = True,
     override_df_entry: Optional[pd.DataFrame] = None,
     override_df_htf: Optional[pd.DataFrame] = None,
+    override_df_daily: Optional[pd.DataFrame] = None,
     ignore_market_closed: bool = False,
 ) -> Dict[str, Any]:
     cfg = settings or load_settings()
@@ -302,20 +252,16 @@ def run_full_11_skill_analysis(
     if override_df_entry is not None:
         df_entry, source = override_df_entry, "Synthetic/Demo Feed"
         df_htf = override_df_htf
+        df_daily = override_df_daily if override_df_daily is not None else override_df_entry
     else:
         df_entry, source = fetch_candles(asset, interval=timeframe)
         df_htf, _ = fetch_candles(asset, interval=htf_tf)
+        df_daily, _ = fetch_candles(asset, interval="1d")
 
-    if df_entry is None or len(df_entry) < 40:
-        return {
-            "ok": False,
-            "asset": asset,
-            "session": session,
-            "timeframe": timeframe,
-            "decision": "NO_TRADE",
-            "reason": f"Live candle data abhi unavailable hai ({source}).",
-        }
+    if df_entry is None or len(df_entry) < 30:
+        return {"ok": False, "asset": asset, "session": session, "timeframe": timeframe, "decision": "NO_TRADE", "reason": f"Live candle data abhi unavailable hai ({source})."}
 
+    macro_3m = analyze_3month_macro(df_daily)
     strat = evaluate_youtube_strategies(df_entry, df_htf)
     df_ind = strat["df"]
     news = skill_02_news(asset, allow_network=allow_network)
@@ -345,110 +291,84 @@ def run_full_11_skill_analysis(
     risk_status = "PASS" if len(block_reasons) == 0 else "BLOCK"
     final_decision = strat["direction"] if risk_status == "PASS" else "NO_TRADE"
 
-    # Build transparent 11-skill audit list
     skills_audit = [
-        f"1. Scanner: {'✅' if strat['direction'] != 'NO_TRADE' else '⚪'} {len(strat['matched_strategies'])}/4 strategy signals",
-        f"2. News Check: {'⚠️' if news['high_impact_warning'] else '✅'} {news['warning_detail']}",
-        f"3. Entry/HTF: {'✅' if strat['htf_bias'] != 'NEUTRAL' else '⚪'} HTF {strat['htf_bias']} | ADX {strat['adx']}",
-        f"4. Exit 1:3: {'✅' if exit_plan['rr_ratio'] >= 3.0 else '⚪'} Target 1:{cfg['min_rr_ratio']} R:R",
+        f"1. 3M Macro/Wyckoff: {'✅' if macro_3m.get('available') else '⚪'} {macro_3m.get('macro_bias', 'N/A')}",
+        f"2. Scanner: {'✅' if strat['direction'] != 'NO_TRADE' else '⚪'} {len(strat['matched_strategies'])}/4 strategy triggers",
+        f"3. News Check: {'⚠️' if news['high_impact_warning'] else '✅'} {news['warning_detail']}",
+        f"4. Entry/HTF: {'✅' if strat['htf_bias'] != 'NEUTRAL' else '⚪'} 1H {strat['htf_bias']} | ADX {strat['adx']}",
         f"5. Time Machine: {'✅' if tm['simulations'] > 0 else '⚪'} {tm['verdict']}",
-        f"6. Budget Sizing: ✅ {cfg['risk_per_trade_pct']}% Risk ({budget['max_loss_amount']})",
-        f"7. Risk Gate: {'✅ PASS' if risk_status == 'PASS' else '🚫 BLOCK'}",
-        f"8. Smart Money: ✅ {smart_money['note']}",
+        f"6. Risk Gate: {'✅ PASS' if risk_status == 'PASS' else '🚫 BLOCK'}",
     ]
 
     return {
-        "ok": True,
-        "timestamp_ist": session["ist_time"],
-        "asset": asset,
-        "session": session,
-        "source": source,
-        "timeframe": timeframe,
-        "htf_timeframe": htf_tf,
-        "decision": final_decision,
-        "raw_direction": strat["direction"],
-        "confidence": strat["confidence"],
-        "htf_bias": strat["htf_bias"],
-        "last_price": strat["last_price"],
-        "rsi": strat["rsi"],
-        "adx": strat["adx"],
-        "regime": strat["regime"],
-        "strategy_breakdown": strat["strategy_breakdown"],
-        "matched_strategies": strat["matched_strategies"],
-        "watch_levels": strat["watch_levels"],
-        "exit_plan": exit_plan,
-        "timemachine": tm,
-        "budget": budget,
-        "news": news,
-        "smart_money": smart_money,
-        "skills_audit": skills_audit,
+        "ok": True, "timestamp_ist": session["ist_time"], "asset": asset, "session": session,
+        "source": source, "timeframe": timeframe, "htf_timeframe": htf_tf, "decision": final_decision,
+        "raw_direction": strat["direction"], "confidence": strat["confidence"], "htf_bias": strat["htf_bias"],
+        "last_price": strat["last_price"], "rsi": strat["rsi"], "adx": strat["adx"],
+        "regime": strat["regime"], "macro_3m": macro_3m, "strategy_breakdown": strat["strategy_breakdown"],
+        "matched_strategies": strat["matched_strategies"], "watch_levels": strat["watch_levels"],
+        "exit_plan": exit_plan, "timemachine": tm, "budget": budget, "news": news,
+        "smart_money": smart_money, "skills_audit": skills_audit,
         "risk_gate": {"status": risk_status, "blocks": block_reasons, "trades_today": trades_today},
         "paper_only": bool(cfg.get("paper_trading_only", True)),
     }
 
 
-def scan_watchlist(
-    watchlist: List[Dict[str, Any]],
-    timeframe: str = "15m",
-    top_n: int = 3,
-    allow_network: bool = True,
-) -> Dict[str, Any]:
-    results = []
-    for asset in watchlist:
-        res = run_full_11_skill_analysis(asset, timeframe=timeframe, allow_network=allow_network)
-        results.append(res)
-
+def scan_watchlist(watchlist: List[Dict[str, Any]], timeframe: str = "15m", top_n: int = 3, allow_network: bool = True) -> Dict[str, Any]:
+    def _one(a):
+        try:
+            return run_full_11_skill_analysis(a, timeframe=timeframe, allow_network=allow_network)
+        except Exception as exc:
+            return {"ok": False, "asset": a, "session": check_market_session_status(a), "timeframe": timeframe, "decision": "NO_TRADE", "reason": f"Scan error: {exc}"}
+    with ThreadPoolExecutor(max_workers=min(5, max(1, len(watchlist)))) as ex:
+        results = list(ex.map(_one, watchlist))
     passed = [r for r in results if r.get("ok") and r.get("decision") in ("BUY", "SELL")]
     passed.sort(key=lambda x: (x.get("confidence", 0), x.get("timemachine", {}).get("expected_r", -9)), reverse=True)
-
     return {
         "scanned_at": (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime("%d %b %I:%M %p IST"),
-        "timeframe": timeframe,
-        "total_scanned": len(results),
-        "tradeable_count": len(passed),
-        "top_trades": passed[:top_n],
-        "all_results": results,
+        "timeframe": timeframe, "total_scanned": len(results), "tradeable_count": len(passed),
+        "top_trades": passed[:top_n], "all_results": results,
     }
+
+
+def format_macro_report(asset: Dict[str, Any], macro: Dict[str, Any], last_price: Any = "N/A") -> str:
+    if not macro.get("available"):
+        return f"⚠️ *{asset['name']}* ka 3-month macro data abhi unavailable hai."
+    return (
+        f"🏛️ *3-MONTH INSTITUTIONAL MACRO REPORT — {asset['name']}*\n"
+        f"💰 Current Price: `{last_price}`\n\n"
+        f"📈 *Performance:*\n"
+        f"• 1-Month (30D) Change: `{macro['ret_30d_pct']}%`\n"
+        f"• 3-Month (90D) Change: `{macro['ret_90d_pct']}%`\n\n"
+        f"🏦 *Wyckoff Institutional Cycle (Big Banks Kya Kar Rahe Hain):*\n"
+        f"• *{macro['wyckoff_phase']}*\n"
+        f"• Daily ADX: `{macro['daily_adx']}` | Institutional Vol: `{macro['inst_vol_ratio']}x`\n\n"
+        f"⚖️ *ICT Premium vs. Discount Zone:*\n"
+        f"• {macro['pd_zone']}\n"
+        f"• 3M Buy-Side Liquidity (High): `{macro['high_90d']}`\n"
+        f"• 3M Equilibrium (50%): `{macro['equilibrium_90d']}`\n"
+        f"• 3M Sell-Side Liquidity (Low): `{macro['low_90d']}`\n\n"
+        f"🚨 *Crash / Risk Radar:*\n"
+        f"• {macro['crash_note']}"
+    )
 
 
 def generate_demo_trade_report() -> str:
-    """Generate a live realistic sample BUY 1:3 report so user can see exact format anytime."""
     df_demo = generate_synthetic_candles("uptrend_pullback", 240, 92500.0, seed=42)
-    demo_asset = {
-        "id": "BTCUSDT",
-        "name": "Bitcoin (BTC/USDT) [DEMO SAMPLE]",
-        "category": "crypto",
-        "provider": "binance",
-        "yahoo_symbol": "BTC-USD",
-        "binance_symbol": "BTCUSDT",
-        "currency": "USD",
-    }
-    res = run_full_11_skill_analysis(
-        demo_asset,
-        timeframe="15m",
-        allow_network=False,
-        override_df_entry=df_demo,
-        override_df_htf=df_demo,
-        ignore_market_closed=True,
-    )
-    return "🧪 *SAMPLE TRADE PREVIEW (Aisa Dikhega Jab Real Setup Milega):*\n\n" + format_telegram_report(res)
+    demo_asset = {"id": "BTCUSDT", "name": "Bitcoin (BTC/USDT) [DEMO SAMPLE]", "category": "crypto", "provider": "binance", "yahoo_symbol": "BTC-USD", "binance_symbol": "BTCUSDT", "currency": "USD"}
+    res = run_full_11_skill_analysis(demo_asset, timeframe="15m", allow_network=False, override_df_entry=df_demo, override_df_htf=df_demo, override_df_daily=df_demo, ignore_market_closed=True)
+    return "🧪 *SAMPLE PRO 1:3 TRADE CARD (Aisa Dikhega Jab Real Setup Milega):*\n\n" + format_telegram_report(res)
 
 
 def format_telegram_report(res: Dict[str, Any]) -> str:
-    """Rich, transparent Telegram report showing exact levels, strategies, and 11-skill status."""
-    asset = res["asset"]
-    tf = res["timeframe"]
-    dec = res["decision"]
-    sess = res.get("session", {})
-
+    asset, tf, dec, sess = res["asset"], res["timeframe"], res["decision"], res.get("session", {})
     if not res.get("ok"):
         return f"⚠️ *{asset['name']} ({tf})* — {sess.get('status_badge', '')}\n{res.get('reason', 'Data error')}"
 
-    strat_lines = []
-    for s in res.get("strategy_breakdown", []):
-        icon = "✅" if s["signal"] in ("BUY", "SELL") else "❌"
-        tag = f"[{s['signal']}]" if s["signal"] in ("BUY", "SELL") else "[Wait]"
-        strat_lines.append(f"  {icon} *{s['name']}* {tag}: {s['detail']}")
+    macro = res.get("macro_3m", {})
+    macro_line = f"🏛️ 3M Wyckoff: *{macro['wyckoff_phase'].split('(')[0].strip()}* | 3M: `{macro['ret_90d_pct']}%` | {macro['pd_zone'].split('(')[0].strip()}" if macro.get("available") else ""
+
+    strat_lines = [f"  {'✅' if s['signal'] in ('BUY', 'SELL') else '❌'} *{s['name']}*: {s['detail']}" for s in res.get("strategy_breakdown", [])]
     strats_text = "\n".join(strat_lines)
 
     if dec == "NO_TRADE":
@@ -456,29 +376,26 @@ def format_telegram_report(res: Dict[str, Any]) -> str:
         wl = res["watch_levels"]
         return (
             f"🚫 *NO TRADE — {asset['name']} ({tf})*\n"
-            f"🕒 Status: *{sess.get('status_badge', 'LIVE')}* | `{res['timestamp_ist']}`\n"
-            f"💰 Price: `{res['last_price']}` | 1H Trend: *{res['htf_bias']}*\n"
-            f"📊 ADX: `{res['adx']}` | RSI: `{res['rsi']}` | BB Width: `{res['regime']['bb_width_pct']}%`\n\n"
+            f"🕒 {sess.get('status_badge', 'LIVE')} | Source: _{res['source']}_\n"
+            f"💰 Price: `{res['last_price']}` | 1H: *{res['htf_bias']}* | ADX: `{res['adx']}` | RSI: `{res['rsi']}`\n"
+            f"{macro_line}\n\n"
             f"*Kyun Trade Mana Kiya:*\n{blocks}\n\n"
             f"🧠 *YouTube Strategies Checked:*\n{strats_text}\n\n"
-            f"👀 *Next Watch Levels (Agar Breakout Ho):*\n"
-            f"• 🟢 *BUY Above:* `{wl['buy_above']}` → SL `{wl['buy_sl']}` | TP (1:3) `{wl['buy_tp_1_3']}`\n"
-            f"• 🔴 *SELL Below:* `{wl['sell_below']}` → SL `{wl['sell_sl']}` | TP (1:3) `{wl['sell_tp_1_3']}`\n"
-            f"• 🏦 Smart Money: _{res['smart_money']['note']}_"
+            f"👀 *Next Watch Levels (1:3 R:R Breakout):*\n"
+            f"• 🟢 *BUY Above:* `{wl['buy_above']}` → SL `{wl['buy_sl']}` | TP `{wl['buy_tp_1_3']}`\n"
+            f"• 🔴 *SELL Below:* `{wl['sell_below']}` → SL `{wl['sell_sl']}` | TP `{wl['sell_tp_1_3']}`"
         )
 
-    ep = res["exit_plan"]
-    tm = res["timemachine"]
-    bg = res["budget"]
+    ep, tm, bg = res["exit_plan"], res["timemachine"], res["budget"]
     emoji = "🟢" if dec == "BUY" else "🔴"
     pos_label = "BUY / LONG" if dec == "BUY" else "SELL / SHORT"
     sl_explain = "Iske NEECHE exit karein" if dec == "BUY" else "Iske UPAR exit karein"
-    audit_text = "\n".join(f"  {a}" for a in res.get("skills_audit", [])[:6])
+    audit_text = "\n".join(f"  {a}" for a in res.get("skills_audit", []))
 
     return (
         f"{emoji} *{pos_label} SETUP — {asset['name']} ({tf})*\n"
-        f"🕒 {sess.get('status_badge', 'LIVE')} | Confidence: *{res['confidence']}/100* | HTF: *{res['htf_bias']}*\n"
-        f"📊 ADX: `{res['adx']}` (Trending) | RSI: `{res['rsi']}`\n\n"
+        f"🕒 {sess.get('status_badge', 'LIVE')} | Confidence: *{res['confidence']}/100* | 1H: *{res['htf_bias']}*\n"
+        f"{macro_line}\n\n"
         f"🎯 *EXACT 1:3 R:R TRADE PLAN:*\n"
         f"• 📌 *Entry Point:* `{ep['entry']}`\n"
         f"• 🛑 *Stop Loss:* `{ep['stop_loss']}` _({sl_explain})_\n"
@@ -487,40 +404,28 @@ def format_telegram_report(res: Dict[str, Any]) -> str:
         f"• 💼 *Position Size ({bg['risk_pct']}% Risk = {bg['max_loss_amount']}):* `{bg['position_units']} units`\n\n"
         f"🧠 *YouTube Strategies Combined:*\n{strats_text}\n\n"
         f"⏳ *Time Machine (10,000 Replays):*\n"
-        f"• Target First: `{tm['target_first_pct']}%` | Stop First: `{tm['stop_first_pct']}%`\n"
-        f"• Expected R: `{tm['expected_r']}R` | Hist Win Rate: `{tm['hist_win_rate_pct']}%` ({tm['hist_trades']} past setups)\n"
-        f"• Verdict: *{tm['verdict']}*\n\n"
-        f"🛡️ *11-Skill Audit:*\n{audit_text}\n\n"
-        f"⚠️ _Paper/Analysis setup only. Chart confirm karke hi trade lein._"
+        f"• Target First: `{tm['target_first_pct']}%` | Stop First: `{tm['stop_first_pct']}%` | Expected R: `{tm['expected_r']}R`\n"
+        f"• Hist Win Rate: `{tm['hist_win_rate_pct']}%` ({tm['hist_trades']} past) → *{tm['verdict']}*\n\n"
+        f"🛡️ *11-Skill Institutional Audit:*\n{audit_text}"
     )
 
 
 def format_scan_summary_no_trade(scan: Dict[str, Any]) -> str:
-    """Rich multi-market summary when all markets are currently NO TRADE (shows open/closed + BTC deep breakdown)."""
-    lines = [
-        f"🚫 *NO ACTIVE 1:3 TRADE RIGHT NOW ({scan['timeframe']})*",
-        f"🕒 _{scan['scanned_at']}_\n",
-        "📊 *Saare Checked Markets ka Live Status:*",
-    ]
+    lines = [f"🚫 *NO ACTIVE 1:3 TRADE RIGHT NOW ({scan['timeframe']})*", f"🕒 _{scan['scanned_at']}_\n", "📊 *Saare Checked Markets ka Live Status:*"]
     open_candidate = None
     for r in scan["all_results"]:
-        asset = r["asset"]
-        sess = r.get("session", {})
+        asset, sess = r["asset"], r.get("session", {})
         if not r.get("ok"):
-            lines.append(f"• *{asset['id']}* — {sess.get('status_badge', '⚠️')} (Data unavailable)")
+            lines.append(f"• *{asset['id']}* — {sess.get('status_badge', '⚠️')} ({r.get('reason', 'Data error')})")
             continue
         reason = r["risk_gate"]["blocks"][0] if r["risk_gate"]["blocks"] else "No confluence"
-        lines.append(
-            f"• *{asset['id']}* (`{r['last_price']}`) — {sess.get('status_badge', '')}\n"
-            f"   ADX `{r['adx']}` | RSI `{r['rsi']}` | HTF `{r['htf_bias']}`\n"
-            f"   ↳ _{reason}_"
-        )
+        m3 = r.get("macro_3m", {})
+        w_tag = f" | 3M: {m3['wyckoff_phase'].split('(')[0].strip()}" if m3.get("available") else ""
+        lines.append(f"• *{asset['id']}* (`{r['last_price']}`) — {sess.get('status_badge', '')}\n   ADX `{r['adx']}` | 1H `{r['htf_bias']}`{w_tag}\n   ↳ _{reason}_")
         if sess.get("is_open") and open_candidate is None:
             open_candidate = r
 
     header_msg = "\n".join(lines)
     if open_candidate is not None:
         header_msg += "\n\n━━━━━━━━━━━━━━━\n🔍 *Live Open Market Deep Breakdown:*\n\n" + format_telegram_report(open_candidate)
-    else:
-        header_msg += "\n\n💡 _Abhi sab Traditional markets band hain. /demo daba kar sample 1:3 trade card dekh sakte hain._"
     return header_msg

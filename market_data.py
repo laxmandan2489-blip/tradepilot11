@@ -48,7 +48,7 @@ def fetch_binance_vision_klines(symbol: str, interval: str = "15m", limit: int =
                 base_url,
                 params={"symbol": symbol.upper(), "interval": b_int, "limit": min(limit, 500)},
                 headers=BROWSER_HEADERS,
-                timeout=10,
+                timeout=6,
             )
             if resp.status_code != 200:
                 continue
@@ -84,7 +84,7 @@ def fetch_coinbase_candles(symbol: str, interval: str = "15m") -> Optional[pd.Da
             f"https://api.exchange.coinbase.com/products/{product}/candles",
             params={"granularity": gran},
             headers=BROWSER_HEADERS,
-            timeout=10,
+            timeout=6,
         )
         if resp.status_code != 200:
             return None
@@ -122,7 +122,7 @@ def fetch_kraken_candles(symbol: str, interval: str = "15m") -> Optional[pd.Data
             "https://api.kraken.com/0/public/OHLC",
             params={"pair": pair, "interval": k_int},
             headers=BROWSER_HEADERS,
-            timeout=10,
+            timeout=6,
         )
         if resp.status_code != 200:
             return None
@@ -181,7 +181,7 @@ def fetch_yahoo_direct_ohlcv(symbol: str, interval: str = "15m") -> Optional[pd.
                 f"https://{host}/v8/finance/chart/{symbol}",
                 params={"interval": y_int, "range": y_range, "includePrePost": "false"},
                 headers=BROWSER_HEADERS,
-                timeout=12,
+                timeout=6,
             )
             if resp.status_code != 200:
                 continue
@@ -258,7 +258,7 @@ def fetch_yahoo_news(symbol: str, max_items: int = 6) -> List[Dict[str, str]]:
             "https://query2.finance.yahoo.com/v1/finance/search",
             params={"q": symbol, "quotesCount": 1, "newsCount": max_items},
             headers=BROWSER_HEADERS,
-            timeout=8,
+            timeout=6,
         )
         if resp.status_code != 200:
             return []
