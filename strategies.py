@@ -22,6 +22,31 @@ NSE_HOLIDAYS = {
 }
 
 
+
+
+def get_global_sessions_ist(now_utc: Optional[dt.datetime] = None) -> Dict[str, Any]:
+    """Identify active global institutional sessions (Sydney/NZ, Tokyo/Asia, London/UK, New York/US) in IST."""
+    utc_now = now_utc or dt.datetime.utcnow()
+    ist = utc_now + dt.timedelta(hours=5, minutes=30)
+    m = ist.hour * 60 + ist.minute
+
+    active = []
+    if 150 <= m < 690:         # 02:30 - 11:30 IST
+        active.append("🇦🇺 Sydney/NZ")
+    if 330 <= m < 870:         # 05:30 - 14:30 IST
+        active.append("🇯🇵 Tokyo/Asia")
+    if 810 <= m < 1350:        # 13:30 - 22:30 IST
+        active.append("🇬🇧 London (UK)")
+    if m >= 1110 or m < 210:   # 18:30 - 03:30 IST
+        active.append("🇺🇸 New York (US)")
+
+    is_overlap = (1110 <= m < 1350)  # 6:30 PM - 10:30 PM IST (London + NY Overlap)
+    label = " + ".join(active) if active else "Off-Hours"
+    if is_overlap:
+        label += " 🔥 (Peak Overlap — बड़े 1:5 से 1:10 मूव्स का समय)"
+    return {"active_sessions": active, "is_overlap": is_overlap, "label": label}
+
+
 def get_killzone_timing(asset: Dict[str, Any], now_utc: Optional[dt.datetime] = None) -> Dict[str, Any]:
     """Return whether current IST time is a Pro Killzone + exact next best trade timing."""
     utc_now = now_utc or dt.datetime.utcnow()
@@ -85,23 +110,23 @@ def check_market_session_status(asset: Dict[str, Any], now_utc: Optional[dt.date
     kz = get_killzone_timing(asset, utc_now)
 
     if cat == "crypto":
-        return {"is_open": True, "status_badge": "🟢 खुला है (24/7 लाइव)", "reason": "Crypto 24/7 चलता है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+        return {"is_open": True, "status_badge": "🟢 खुला है (24/7 लाइव)", "reason": "Crypto 24/7 चलता है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
     if cat == "india":
         if date_str in NSE_HOLIDAYS:
-            return {"is_open": False, "status_badge": "🔴 बंद (सरकारी/NSE छुट्टी)", "reason": "आज इंडियन मार्केट की छुट्टी है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+            return {"is_open": False, "status_badge": "🔴 बंद (सरकारी/NSE छुट्टी)", "reason": "आज इंडियन मार्केट की छुट्टी है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
         if wd >= 5:
-            return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "शनिवार-रविवार बंद (सोमवार 9:15 AM IST खुलेगा)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+            return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "शनिवार-रविवार बंद (सोमवार 9:15 AM IST खुलेगा)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
         if 9 * 60 + 15 <= time_mins <= 15 * 60 + 30:
-            return {"is_open": True, "status_badge": "🟢 खुला है (NSE लाइव)", "reason": "इंडियन मार्केट लाइव चल रहा है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
-        return {"is_open": False, "status_badge": "🔴 बंद (समय समाप्त)", "reason": "इंडियन मार्केट समय: सुबह 9:15 - दोपहर 3:30 IST", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+            return {"is_open": True, "status_badge": "🟢 खुला है (NSE लाइव)", "reason": "इंडियन मार्केट लाइव चल रहा है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
+        return {"is_open": False, "status_badge": "🔴 बंद (समय समाप्त)", "reason": "इंडियन मार्केट समय: सुबह 9:15 - दोपहर 3:30 IST", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
     if cat in ("commodity", "forex"):
         is_weekend_closed = (wd == 5 and time_mins >= 150) or (wd == 6) or (wd == 0 and time_mins < 210)
         if is_weekend_closed:
-            return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "Gold/Forex वीकेंड पर बंद (सोमवार सुबह ~3:30 AM IST खुलेगा)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
-        return {"is_open": True, "status_badge": "🟢 खुला है (ग्लोबल लाइव)", "reason": "ग्लोबल Gold/Forex सेशन चालू है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+            return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "Gold/Forex वीकेंड पर बंद (सोमवार सुबह ~3:30 AM IST खुलेगा)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
+        return {"is_open": True, "status_badge": "🟢 खुला है (ग्लोबल लाइव)", "reason": "ग्लोबल Gold/Forex सेशन चालू है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
     if wd >= 5:
-        return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "वीकेंड पर बंद", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
-    return {"is_open": True, "status_badge": "🟢 खुला है", "reason": "मार्केट चालू है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+        return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "वीकेंड पर बंद", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
+    return {"is_open": True, "status_badge": "🟢 खुला है", "reason": "मार्केट चालू है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz, "global_sessions": get_global_sessions_ist(utc_now)}
 
 
 def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:

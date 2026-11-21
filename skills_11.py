@@ -99,7 +99,8 @@ def skill_02_news(asset: Dict[str, Any], allow_network: bool = True) -> Dict[str
     }
 
 
-def skill_04_exit(df: pd.DataFrame, direction: str, min_rr: float = 3.0) -> Dict[str, Any]:
+def skill_04_exit(df: pd.DataFrame, direction: str, min_rr: float = 3.0, macro_3m: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Dynamic Institutional Exit Planner: TP1 (1:2 Breakeven), TP2 (1:3 Core), TP3 (Dynamic 1:4 to 1:10 Liquidity Runner)."""
     last = df.iloc[-1]
     entry = float(last["close"])
     atr = max(float(last["atr"]), entry * 0.0005)
@@ -108,16 +109,34 @@ def skill_04_exit(df: pd.DataFrame, direction: str, min_rr: float = 3.0) -> Dict
     if direction == "BUY":
         sl = max(min(entry - sl_dist, float(df["low"].tail(8).min()) - atr * 0.25), entry - atr * 2.2)
         risk = max(entry - sl, entry * 0.0004)
-        tp1, tp_final = entry + risk * 1.5, entry + risk * min_rr
+        tp1 = entry + risk * 2.0
+        tp2 = entry + risk * min_rr
+        # Dynamic Runner TP3 toward 3M High liquidity (clamped cleanly between 1:5 and 1:10)
+        liq_target = float(macro_3m["high_90d"]) if (macro_3m and macro_3m.get("available") and macro_3m.get("high_90d", 0) > tp2) else (entry + risk * 6.0)
+        runner_rr = min(10.0, max(5.0, (liq_target - entry) / risk))
+        tp3 = entry + risk * runner_rr
     elif direction == "SELL":
         sl = min(max(entry + sl_dist, float(df["high"].tail(8).max()) + atr * 0.25), entry + atr * 2.2)
         risk = max(sl - entry, entry * 0.0004)
-        tp1, tp_final = entry - risk * 1.5, entry - risk * min_rr
+        tp1 = entry - risk * 2.0
+        tp2 = entry - risk * min_rr
+        liq_target = float(macro_3m["low_90d"]) if (macro_3m and macro_3m.get("available") and macro_3m.get("low_90d", 1e18) < tp2) else (entry - risk * 6.0)
+        runner_rr = min(10.0, max(5.0, (entry - liq_target) / risk))
+        tp3 = entry - risk * runner_rr
     else:
-        return {"entry": round(entry, 5), "stop_loss": None, "tp_partial": None, "take_profit": None, "rr_ratio": 0.0, "risk_distance": 0.0}
+        return {"entry": round(entry, 5), "stop_loss": None, "tp_partial": None, "take_profit": None, "tp_runner": None, "runner_rr": 0.0, "rr_ratio": 0.0, "risk_distance": 0.0}
 
     dec = 2 if entry > 50 else 5
-    return {"entry": round(entry, dec), "stop_loss": round(sl, dec), "tp_partial": round(tp1, dec), "take_profit": round(tp_final, dec), "rr_ratio": round(min_rr, 2), "risk_distance": round(risk, dec)}
+    return {
+        "entry": round(entry, dec),
+        "stop_loss": round(sl, dec),
+        "tp_partial": round(tp1, dec),
+        "take_profit": round(tp2, dec),
+        "tp_runner": round(tp3, dec),
+        "runner_rr": round(runner_rr, 1),
+        "rr_ratio": round(min_rr, 2),
+        "risk_distance": round(risk, dec),
+    }
 
 
 def skill_05_timemachine(
@@ -214,7 +233,7 @@ def run_full_11_skill_analysis(
     strat = evaluate_youtube_strategies(df_entry, df_htf)
     df_ind = strat["df"]
     news = skill_02_news(asset, allow_network=allow_network)
-    exit_plan = skill_04_exit(df_ind, strat["direction"], min_rr=float(cfg.get("min_rr_ratio", 3.0)))
+    exit_plan = skill_04_exit(df_ind, strat["direction"], min_rr=float(cfg.get("min_rr_ratio", 3.0)), macro_3m=macro_3m)
     tm = skill_05_timemachine(df_ind, strat["direction"], exit_plan["entry"], exit_plan["stop_loss"], exit_plan["take_profit"])
     budget = skill_06_budget(exit_plan["entry"], exit_plan["risk_distance"], cfg)
     smart_money = skill_11_smartmoney(df_ind)
@@ -307,6 +326,7 @@ def format_telegram_report(res: Dict[str, Any]) -> str:
         return (
             f"🚫 *अभी रुकें (NO TRADE) — {asset['name']} ({tf})*\n"
             f"🕒 {sess.get('status_badge', '')} | रेट: `{res['last_price']}`\n"
+            f"🌍 *एक्टिव ग्लोबल सेशन:* {sess.get('global_sessions', {}).get('label', 'Live')}\n"
             f"⏰ *ट्रेडिंग टाइम:* {kz.get('label', '')}\n"
             f"👉 *अगला बेस्ट ट्रेड टाइम:* `{kz.get('next_window', '')}`\n\n"
             f"{mtf_line}\n\n"
@@ -325,11 +345,14 @@ def format_telegram_report(res: Dict[str, Any]) -> str:
     return (
         f"{emoji} *{action_hi} — {asset['name']} ({tf})*\n"
         f"🔥 भरोसा स्कोर: *{res['confidence']}/100* | {kz.get('label', '')}\n\n"
-        f"🎯 *सीधा 1:3 ट्रेड प्लान:*\n"
+        f"🌍 *एक्टिव ग्लोबल सेशन:* {sess.get('global_sessions', {}).get('label', 'Live')}\n"
+        f"📈 *अनुमानित जीत का चांस (Win %):* `{tm['target_first_pct']}%` (Backtest: `{tm['hist_win_rate_pct']}%` | Avg `{tm['expected_r']}R`)\n\n"
+        f"🎯 *डायनामिक 1:3 से 1:{ep.get('runner_rr', 6.0)} ट्रेड प्लान:*\n"
         f"• 📌 *एंट्री रेट (यहाँ लें):* `{ep['entry']}`\n"
         f"• 🛑 *स्टॉप लॉस:* `{ep['stop_loss']}` _({sl_hi})_\n"
-        f"• ⚡ *पहला टारगेट (1:1.5):* `{ep['tp_partial']}`\n"
-        f"• 🏆 *फाइनल टारगेट (1:3):* `{ep['take_profit']}`\n"
+        f"• ⚡ *TP1 (1:2 सेफ):* `{ep['tp_partial']}` _(40% बुक करें + SL को Entry पर लाएं = 0 रिस्क)_\n"
+        f"• 🏆 *TP2 (1:3 कोर):* `{ep['take_profit']}` _(40% और बुक करें)_\n"
+        f"• 🚀 *TP3 (1:{ep.get('runner_rr', 6.0)} बड़ा रनर):* `{ep.get('tp_runner', ep['take_profit'])}` _(बाकी 20% Trailing SL के साथ)_\n"
         f"• 💼 *बजट रिस्क (₹{bg['capital']} पर {bg['risk_pct']}% = ₹{bg['max_loss_amount']}):* सुरक्षित साइज `{bg['position_units']}`\n\n"
         f"{mtf_line}\n\n"
         f"🧠 *कौन सी स्ट्रेटेजी मैच हुई:*\n{strats_text}\n\n"

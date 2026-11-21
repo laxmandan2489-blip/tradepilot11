@@ -101,7 +101,7 @@ def build_telegram_application():
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cfg = load_settings()
         msg = (
-            "🚀 *TradePilot11 v3.3 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
+            "🚀 *TradePilot11 v3.4 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
             "• 📊 *Weekly + Daily + 4H + 1H + 15m/5m* पूरा टॉप-डाउन एनालिसिस\n"
             "• ⏰ *सही ट्रेड टाइमिंग (Killzone)* — हर मार्केट का अगला बेस्ट टाइम\n"
             "• 📰 *बड़ी ब्रेकिंग न्यूज़ अलर्ट* — हर 15 मिनट में ऑटो-चेक\n"
