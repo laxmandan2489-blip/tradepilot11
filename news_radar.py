@@ -180,9 +180,8 @@ def enrich_alert_with_trade_plan(alert: Dict[str, Any], allow_network: bool = Tr
         tp1 = round(entry + (entry - sl) * 2.0, dec)
         tp2 = round(entry + (entry - sl) * 3.0, dec)
         plan = (
-            f"📊 *प्रभावित मार्केट:* {asset['name']} | अभी/आखिरी रेट: `{p_str}`\n"
-            f"🕒 *स्टेटस:* {sess['status_badge']} ({timing_txt})\n"
-            f"💡 *बॉट का एक्शन प्लान (तेज़ी):* अगर प्राइस `{entry}` के *ऊपर* निकले तो `{tp1}` से `{tp2}` (1:3) तक उछाल आ सकता है | SL: `{sl}` के नीचे।"
+            f"⏰ *ट्रेड टाइम:* {timing_txt} | *रेट:* `{p_str}`\n"
+            f"🟢 *BUY:* `{entry}` के ऊपर जाने पर | 🛑 SL: `{sl}` | 🎯 टारगेट (1:3): `{tp1}` → `{tp2}`"
         )
     else:
         entry = round(last_p - atr * 0.25, dec)
@@ -190,9 +189,8 @@ def enrich_alert_with_trade_plan(alert: Dict[str, Any], allow_network: bool = Tr
         tp1 = round(entry - (sl - entry) * 2.0, dec)
         tp2 = round(entry - (sl - entry) * 3.0, dec)
         plan = (
-            f"📊 *प्रभावित मार्केट:* {asset['name']} | अभी/आखिरी रेट: `{p_str}`\n"
-            f"🕒 *स्टेटस:* {sess['status_badge']} ({timing_txt})\n"
-            f"💡 *बॉट का एक्शन प्लान (गिरावट):* इस न्यूज़ के असर से अगर प्राइस `{entry}` के *नीचे* टूटे तो `{tp1}` से `{tp2}` (1:3) तक गिरावट आ सकती है | SL: `{sl}` के ऊपर।"
+            f"⏰ *ट्रेड टाइम:* {timing_txt} | *रेट:* `{p_str}`\n"
+            f"🔴 *SELL:* `{entry}` के नीचे टूटने पर | 🛑 SL: `{sl}` | 🎯 टारगेट (1:3): `{tp1}` → `{tp2}`"
         )
 
     alert["action_plan_hi"] = plan

@@ -311,58 +311,87 @@ def generate_demo_trade_report() -> str:
 
 
 def format_telegram_report(res: Dict[str, Any]) -> str:
+    """
+    Complete Pro Report in Easy Hindi:
+    - Top: Exact Trade Time (IST), Action, Success Chance %, Entry, SL, TP1(1:2)/TP2(1:3)/TP3(1:5-1:10)
+    - Details: Weekly/Daily/4H/1H Trend, 3M Wyckoff, Active Global Session, All Checked Strategies ✅/❌, Time Machine 10k Replay.
+    Nothing removed!
+    """
     asset, tf, dec, sess = res["asset"], res["timeframe"], res["decision"], res.get("session", {})
     if not res.get("ok"):
-        return f"⚠️ *{asset['name']} ({tf})* — {sess.get('status_badge', '')}\n{res.get('reason', 'डेटा एरर')}"
+        return f"⚠️ *{asset['name']} ({tf})* — {sess.get('status_badge', '')}\n{res.get('reason', 'डेटा अभी उपलब्ध नहीं है।')}"
 
     kz = sess.get("killzone", {})
+    gs = sess.get("global_sessions", {})
     mtf = res.get("mtf", {})
-    mtf_line = f"📊 *सभी चार्ट्स का ट्रेंड:*\n• Weekly: {mtf.get('weekly', 'N/A')} | Daily: {mtf.get('daily', 'N/A')}\n• 4H: {mtf.get('h4', 'N/A')} | 1H: {mtf.get('h1', 'N/A')} | {tf}: {mtf.get('entry', 'N/A')}"
-    strats_text = "\n".join(f"  {'✅' if s['signal'] in ('BUY', 'SELL') else '❌'} *{s['name']}*: {s['detail']}" for s in res.get("strategy_breakdown", []))
+    macro = res.get("macro_3m", {})
+    next_time = kz.get("next_window", "अगला सेशन")
+
+    if sess.get("is_open") and kz.get("in_killzone"):
+        timing_line = f"अभी लाइव (बेस्ट टाइम चालू — {kz.get('label', '')})"
+    elif sess.get("is_open"):
+        timing_line = f"मार्केट खुला है | अगला बेस्ट टाइम: {next_time}"
+    else:
+        timing_line = f"मार्केट बंद है | कब ट्रेड लें: {next_time}"
+
+    mtf_block = (
+        f"📊 *सभी चार्ट्स का ट्रेंड:*\n"
+        f"• Weekly: {mtf.get('weekly', 'N/A')} | Daily: {mtf.get('daily', 'N/A')}\n"
+        f"• 4H: {mtf.get('h4', 'N/A')} | 1H: {mtf.get('h1', 'N/A')} | {tf}: {mtf.get('entry', 'N/A')}"
+    )
+    macro_block = (
+        f"🏛️ *3-महीने का बड़ा ट्रेंड:* {macro['wyckoff_phase']} | 3M: `{macro['ret_90d_pct']}%` | {macro['pd_zone']}"
+        if macro.get("available") else ""
+    )
+    strats_block = "\n".join(
+        f"  {'✅' if s['signal'] in ('BUY', 'SELL') else '❌'} *{s['name']}*: {s['detail']}"
+        for s in res.get("strategy_breakdown", [])
+    )
 
     if dec == "NO_TRADE":
         blocks = "\n".join(f"• {b}" for b in res["risk_gate"]["blocks"])
         wl = res["watch_levels"]
         return (
             f"🚫 *अभी रुकें (NO TRADE) — {asset['name']} ({tf})*\n"
-            f"🕒 {sess.get('status_badge', '')} | रेट: `{res['last_price']}`\n"
-            f"🌍 *एक्टिव ग्लोबल सेशन:* {sess.get('global_sessions', {}).get('label', 'Live')}\n"
-            f"⏰ *ट्रेडिंग टाइम:* {kz.get('label', '')}\n"
-            f"👉 *अगला बेस्ट ट्रेड टाइम:* `{kz.get('next_window', '')}`\n\n"
-            f"{mtf_line}\n\n"
-            f"*क्यों अभी ट्रेड मना है:*\n{blocks}\n\n"
-            f"🧠 *चेक की गई स्ट्रेटेजी:*\n{strats_text}\n\n"
-            f"👀 *कब और किस रेट पर ट्रेड लें (1:3 ब्रेकआउट प्लान):*\n"
-            f"• 🟢 अगर प्राइस `{wl['buy_above']}` के *ऊपर* जाए → *BUY* (SL `{wl['buy_sl']}` | टारगेट `{wl['buy_tp_1_3']}`)\n"
-            f"• 🔴 अगर प्राइस `{wl['sell_below']}` के *नीचे* जाए → *SELL* (SL `{wl['sell_sl']}` | टारगेट `{wl['sell_tp_1_3']}`)"
+            f"💰 अभी का रेट: `{res['last_price']}` | {sess.get('status_badge', '')}\n"
+            f"⏰ *ट्रेड टाइम:* {timing_line}\n"
+            f"🌍 *एक्टिव ग्लोबल सेशन:* {gs.get('label', 'Live')}\n\n"
+            f"👉 *कब और कहाँ से ट्रेड लें (तैयार रहें):*\n"
+            f"• 🟢 *BUY:* `{wl['buy_above']}` के ऊपर जाए तब → SL `{wl['buy_sl']}` | 🎯 टारगेट (1:3) `{wl['buy_tp_1_3']}`\n"
+            f"• 🔴 *SELL:* `{wl['sell_below']}` के नीचे जाए तब → SL `{wl['sell_sl']}` | 🎯 टारगेट (1:3) `{wl['sell_tp_1_3']}`\n\n"
+            f"*क्यों अभी रुकना है:*\n{blocks}\n\n"
+            f"{mtf_block}\n"
+            f"{macro_block}\n\n"
+            f"🧠 *चेक की गई सभी स्ट्रेटेजी:*\n{strats_block}\n"
+            f"🏦 *स्मार्ट मनी ज़ोन:* _{res['smart_money']['note']}_"
         )
 
     ep, tm, bg = res["exit_plan"], res["timemachine"], res["budget"]
     emoji = "🟢" if dec == "BUY" else "🔴"
-    action_hi = "खरीदें (BUY / LONG)" if dec == "BUY" else "बेचें (SELL / SHORT)"
-    sl_hi = "इसके नीचे जाने पर बाहर निकलें" if dec == "BUY" else "इसके ऊपर जाने पर बाहर निकलें"
+    action_hi = "अभी BUY करें (खरीदें)" if dec == "BUY" else "अभी SELL करें (बेचें)"
+    sl_side = "नीचे" if dec == "BUY" else "ऊपर"
 
     return (
         f"{emoji} *{action_hi} — {asset['name']} ({tf})*\n"
-        f"🔥 भरोसा स्कोर: *{res['confidence']}/100* | {kz.get('label', '')}\n\n"
-        f"🌍 *एक्टिव ग्लोबल सेशन:* {sess.get('global_sessions', {}).get('label', 'Live')}\n"
-        f"📈 *अनुमानित जीत का चांस (Win %):* `{tm['target_first_pct']}%` (Backtest: `{tm['hist_win_rate_pct']}%` | Avg `{tm['expected_r']}R`)\n\n"
-        f"🎯 *डायनामिक 1:3 से 1:{ep.get('runner_rr', 6.0)} ट्रेड प्लान:*\n"
-        f"• 📌 *एंट्री रेट (यहाँ लें):* `{ep['entry']}`\n"
-        f"• 🛑 *स्टॉप लॉस:* `{ep['stop_loss']}` _({sl_hi})_\n"
-        f"• ⚡ *TP1 (1:2 सेफ):* `{ep['tp_partial']}` _(40% बुक करें + SL को Entry पर लाएं = 0 रिस्क)_\n"
-        f"• 🏆 *TP2 (1:3 कोर):* `{ep['take_profit']}` _(40% और बुक करें)_\n"
-        f"• 🚀 *TP3 (1:{ep.get('runner_rr', 6.0)} बड़ा रनर):* `{ep.get('tp_runner', ep['take_profit'])}` _(बाकी 20% Trailing SL के साथ)_\n"
-        f"• 💼 *बजट रिस्क (₹{bg['capital']} पर {bg['risk_pct']}% = ₹{bg['max_loss_amount']}):* सुरक्षित साइज `{bg['position_units']}`\n\n"
-        f"{mtf_line}\n\n"
-        f"🧠 *कौन सी स्ट्रेटेजी मैच हुई:*\n{strats_text}\n\n"
-        f"⏳ *Time Machine (10,000 बैकटेस्ट):*\n"
-        f"• पहले टारगेट: `{tm['target_first_pct']}%` | पहले SL: `{tm['stop_first_pct']}%` → *{tm['verdict']}*"
+        f"⏰ *ट्रेड टाइम:* {timing_line}\n"
+        f"🌍 *एक्टिव ग्लोबल सेशन:* {gs.get('label', 'Live')}\n"
+        f"📈 *ट्रेड सफल होने का चांस:* `{tm['target_first_pct']}%` _(10,000 बैकटेस्ट)_ | *पिछला रिकॉर्ड:* `{tm['hist_win_rate_pct']}%` | *भरोसा:* `{res['confidence']}/100`\n\n"
+        f"🎯 *सीधा 1:3 से 1:{ep.get('runner_rr', 6.0)} ट्रेड प्लान:*\n"
+        f"• 📌 *एंट्री रेट (यहाँ से लें):* `{ep['entry']}`\n"
+        f"• 🛑 *स्टॉप लॉस:* `{ep['stop_loss']}` _(इसके {sl_side} निकल जाएं)_\n"
+        f"• ⚡ *टारगेट 1 (1:2 सेफ):* `{ep['tp_partial']}` _(40% बुक करें + SL एंट्री पर लाएं = 0 रिस्क)_\n"
+        f"• 🏆 *टारगेट 2 (1:3 कोर):* `{ep['take_profit']}` _(40% और बुक करें)_\n"
+        f"• 🚀 *टारगेट 3 (1:{ep.get('runner_rr', 6.0)} बड़ा रनर):* `{ep.get('tp_runner', ep['take_profit'])}` _(बाकी 20% ट्रेलिंग SL से)_\n"
+        f"• 💼 *बजट रिस्क (₹{bg['capital']} पर {bg['risk_pct']}% = ₹{bg['max_loss_amount']}):* साइज `{bg['position_units']}`\n\n"
+        f"{mtf_block}\n"
+        f"{macro_block}\n\n"
+        f"🧠 *कौन-कौन सी स्ट्रेटेजी मैच हुईं:*\n{strats_block}\n\n"
+        f"⏳ *Time Machine (10,000 बैकटेस्ट):* टारगेट पहले `{tm['target_first_pct']}%` | SL पहले `{tm['stop_first_pct']}%` | Avg `{tm['expected_r']}R` → *{tm['verdict']}*"
     )
 
 
 def format_scan_summary_no_trade(scan: Dict[str, Any]) -> str:
-    lines = [f"🚫 *अभी कोई साफ 1:3 ट्रेड नहीं है ({scan['timeframe']})*", f"🕒 _{scan['scanned_at']}_\n", "📊 *सभी मार्केट का हाल:*"]
+    lines = [f"🚫 *अभी कोई साफ 1:3 ट्रेड नहीं है ({scan['timeframe']})*", f"🕒 _{scan['scanned_at']}_\n", "📊 *सभी मार्केट का हाल और अगला बेस्ट टाइम:*"]
     open_candidate = None
     for r in scan["all_results"]:
         asset, sess = r["asset"], r.get("session", {})
@@ -370,12 +399,11 @@ def format_scan_summary_no_trade(scan: Dict[str, Any]) -> str:
             lines.append(f"• *{asset['id']}* — {sess.get('status_badge', '⚠️')}")
             continue
         kz = sess.get("killzone", {})
-        reason = r["risk_gate"]["blocks"][0] if r["risk_gate"]["blocks"] else "साफ सेटअप नहीं"
-        lines.append(f"• *{asset['id']}* (`{r['last_price']}`) — {sess.get('status_badge', '')}\n   ⏰ अगला बेस्ट टाइम: _{kz.get('next_window', '')}_\n   ↳ _{reason}_")
+        lines.append(f"• *{asset['id']}* (`{r['last_price']}`) — {sess.get('status_badge', '')} | ⏰ _{kz.get('next_window', '')}_")
         if sess.get("is_open") and open_candidate is None:
             open_candidate = r
 
     out = "\n".join(lines)
     if open_candidate is not None:
-        out += "\n\n━━━━━━━━━━━━━━━\n🔍 *खुले मार्केट का पूरा हिंदी एनालिसिस:*\n\n" + format_telegram_report(open_candidate)
+        out += "\n\n━━━━━━━━━━━━━━━\n🔍 *खुले मार्केट का पूरा आसान एनालिसिस:*\n\n" + format_telegram_report(open_candidate)
     return out
