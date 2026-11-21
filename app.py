@@ -1,0 +1,178 @@
+"""
+TradePilot11 - Unified FastAPI Mobile Web Dashboard + Telegram Bot Server
+Runs both the phone-friendly Web Dashboard AND the Telegram Bot in a single process.
+Works locally on Windows 11 (START_WINDOWS.bat) AND 24/7 Free on Render / Hugging Face Spaces.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
+
+from telegram_bot import build_telegram_application, daily_session_scheduler
+from skills_11 import (
+    load_journal,
+    load_settings,
+    run_full_11_skill_analysis,
+    save_paper_trade,
+    save_settings,
+    scan_watchlist,
+)
+from symbol_resolver import (
+    add_to_watchlist,
+    load_watchlist,
+    remove_from_watchlist,
+    resolve_symbol,
+)
+
+load_dotenv()
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("TradePilot11")
+
+WEB_DIR = Path(__file__).resolve().parent
+
+bot_app = None
+scheduler_task = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global bot_app, scheduler_task
+    bot_app = build_telegram_application()
+    if bot_app is not None:
+        try:
+            await bot_app.initialize()
+            await bot_app.start()
+            await bot_app.updater.start_polling(drop_pending_updates=True)
+            scheduler_task = asyncio.create_task(daily_session_scheduler(bot_app))
+            logger.info("Telegram bot polling + daily session scheduler started.")
+        except Exception as exc:
+            logger.error("Failed to start Telegram bot: %s", exc)
+    yield
+    if scheduler_task:
+        scheduler_task.cancel()
+    if bot_app is not None:
+        try:
+            await bot_app.updater.stop()
+            await bot_app.stop()
+            await bot_app.shutdown()
+        except Exception:
+            pass
+
+
+app = FastAPI(title="TradePilot11 — AI Trading Assistant", version="1.0.0", lifespan=lifespan)
+
+
+class AddSymbolRequest(BaseModel):
+    query: str
+    timeframe: str = "15m"
+
+
+class SettingsUpdate(BaseModel):
+    account_capital: Optional[float] = None
+    risk_per_trade_pct: Optional[float] = None
+    min_rr_ratio: Optional[float] = None
+    max_trades_per_day: Optional[int] = None
+
+
+class PaperTradeRequest(BaseModel):
+    symbol: str
+    direction: str
+    entry: float
+    stop_loss: float
+    take_profit: float
+    units: float
+    timeframe: str = "15m"
+
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard():
+    index_file = WEB_DIR / "index.html"
+    return HTMLResponse(index_file.read_text(encoding="utf-8"))
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "service": "TradePilot11", "telegram_active": bot_app is not None}
+
+
+@app.get("/api/watchlist")
+async def api_watchlist():
+    return {"watchlist": load_watchlist()}
+
+
+@app.post("/api/add")
+async def api_add_symbol(req: AddSymbolRequest):
+    res = await asyncio.to_thread(add_to_watchlist, req.query)
+    if not res["ok"]:
+        raise HTTPException(status_code=400, detail=res["error"])
+    analysis = await asyncio.to_thread(run_full_11_skill_analysis, res["asset"], req.timeframe)
+    return {"added": not res["already_exists"], "asset": res["asset"], "analysis": analysis}
+
+
+@app.delete("/api/remove/{symbol_id}")
+async def api_remove_symbol(symbol_id: str):
+    ok = remove_from_watchlist(symbol_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Symbol not found in watchlist")
+    return {"ok": True, "removed": symbol_id}
+
+
+@app.get("/api/scan")
+async def api_scan(
+    timeframe: str = Query(default="15m", pattern="^(5m|15m|1h|4h)$"),
+    top_n: int = Query(default=3, ge=1, le=10),
+):
+    watchlist = load_watchlist()
+    result = await asyncio.to_thread(scan_watchlist, watchlist, timeframe, top_n, True)
+    return result
+
+
+@app.get("/api/analyze/{query}")
+async def api_analyze_single(
+    query: str,
+    timeframe: str = Query(default="15m", pattern="^(5m|15m|1h|4h)$"),
+):
+    asset = resolve_symbol(query)
+    if not asset:
+        raise HTTPException(status_code=404, detail=f"Symbol '{query}' could not be resolved.")
+    result = await asyncio.to_thread(run_full_11_skill_analysis, asset, timeframe)
+    return result
+
+
+@app.get("/api/settings")
+async def api_get_settings():
+    return load_settings()
+
+
+@app.post("/api/settings")
+async def api_update_settings(req: SettingsUpdate):
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    return save_settings(updates)
+
+
+@app.get("/api/journal")
+async def api_get_journal():
+    return {"trades": load_journal()}
+
+
+@app.post("/api/paper-trade")
+async def api_log_paper_trade(req: PaperTradeRequest):
+    saved = save_paper_trade(req.model_dump())
+    return {"ok": True, "trade": saved}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run("app:app", host="0.0.0.0", port=port, reload=False)
