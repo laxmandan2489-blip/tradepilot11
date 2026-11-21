@@ -1,8 +1,5 @@
 """
-TradePilot11 v2.0 - Telegram Bot with Auto Slash (`/`) Menu Commands + Interactive Tap Buttons
-- Automatically registers all `/` commands with Telegram on startup so typing `/` shows full menu!
-- Includes inline tap buttons on messages so user doesn't even need to type.
-- Supports /trade, /scalp, /intraday, /daily, /status, /demo, /add, /timemachine, /watchlist, /risk
+TradePilot11 v2.1 - 100% Telegram-First Bot with Auto Slash Menu, Tap Buttons & /live Price Proof
 """
 
 from __future__ import annotations
@@ -12,6 +9,7 @@ import datetime as dt
 import logging
 import os
 
+from market_data import fetch_candles
 from skills_11 import (
     format_scan_summary_no_trade,
     format_telegram_report,
@@ -49,12 +47,12 @@ def _main_keyboard():
                 InlineKeyboardButton("⚡ Fast Scalp (5m)", callback_data="act_scalp"),
             ],
             [
-                InlineKeyboardButton("🏆 Daily Top 3 (1:3)", callback_data="act_daily"),
-                InlineKeyboardButton("🕒 Market Open/Closed", callback_data="act_status"),
+                InlineKeyboardButton("📡 Live Prices Proof", callback_data="act_live"),
+                InlineKeyboardButton("🕒 Open / Closed", callback_data="act_status"),
             ],
             [
-                InlineKeyboardButton("🧪 Sample 1:3 Trade Card", callback_data="act_demo"),
-                InlineKeyboardButton("📋 Watchlist", callback_data="act_watchlist"),
+                InlineKeyboardButton("🏆 Daily Top 3 (1:3)", callback_data="act_daily"),
+                InlineKeyboardButton("🧪 Sample 1:3 Card", callback_data="act_demo"),
             ],
         ]
     )
@@ -66,6 +64,7 @@ async def register_bot_commands(bot_app):
 
     commands = [
         BotCommand("trade", "Best tested 1:3 setup + full deep analysis"),
+        BotCommand("live", "Live prices + exact candle time & source check"),
         BotCommand("scalp", "Fast 5-minute scalping scan"),
         BotCommand("intraday", "15m / 1H intraday deep scan"),
         BotCommand("daily", "Din ke Top 3 tested 1:3 R:R setups"),
@@ -92,7 +91,6 @@ def build_telegram_application():
     from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
     async def send_reply(target_msg, text: str, with_menu: bool = True):
-        # Split long Telegram messages safely (max 4096 chars)
         chunks = [text[i : i + 3900] for i in range(0, len(text), 3900)]
         for idx, chunk in enumerate(chunks):
             kb = _main_keyboard() if (with_menu and idx == len(chunks) - 1) else None
@@ -100,19 +98,40 @@ def build_telegram_application():
 
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = (
-            "🚀 *TradePilot11 v2.0 Active Hai!*\n\n"
-            "Ab `/` likhte hi saare commands ka menu khud aa jayega, ya neeche ke buttons par tap karein!\n\n"
-            "*Isme Kya Hai:*\n"
-            "• 5 YouTube Strategies (ICT/SMC Sweep+FVG, EMA+VWAP, BOS/ORB, MACD+RSI)\n"
-            "• 11 Trading Skills + 10,000-Replay Time Machine\n"
-            "• Live Market OPEN/CLOSED (India Holidays + Weekend) check\n"
-            "• Strict Sideways Filter + Next Breakout Watch Levels\n\n"
+            "🚀 *TradePilot11 v2.1 (Telegram-First) Active Hai!*\n\n"
+            "Ab aapko website kholne ki zaroorat nahi — sab kuch yahin Telegram me milega. `/` likhein ya neeche ke buttons dabayein!\n\n"
+            "• `📡 Live Prices Proof` — Real-time prices & data feed verify karein\n"
+            "• `🎯 Best Trade` — 5 YouTube strategies + 11 skills + 1:3 R:R + Watch Levels\n"
+            "• `🧪 Sample 1:3 Card` — Dekhein real trade alert kaisa dikhta hai\n\n"
             f"📌 Aapka Chat ID: `{update.effective_chat.id}`"
         )
         await send_reply(update.message, msg)
 
+    async def _run_live_prices(target_msg):
+        await target_msg.reply_text("📡 Live market feeds check ho rahe hain (Binance Vision / Coinbase / Yahoo Finance)...")
+        items = load_watchlist()
+        lines = ["📡 *REAL-TIME MARKET DATA CHECK (LIVE PROOF):*\n"]
+        for x in items:
+            sess = check_market_session_status(x)
+            df, src = await asyncio.to_thread(fetch_candles, x, "15m")
+            if df is not None and len(df) > 0:
+                last_p = round(float(df["close"].iloc[-1]), 2 if float(df["close"].iloc[-1]) > 50 else 5)
+                last_t = (df.index[-1] + dt.timedelta(hours=5, minutes=30)).strftime("%d %b %I:%M %p IST")
+                lines.append(
+                    f"• *{x['name']}* (`{x['id']}`)\n"
+                    f"  💰 Live/Last Price: `{last_p}`\n"
+                    f"  🕒 Candle Time: `{last_t}` | {sess['status_badge']}\n"
+                    f"  🔌 Source: _{src}_"
+                )
+            else:
+                lines.append(f"• *{x['name']}*: ⚠️ Feed unavailable (`{src}`)")
+        await send_reply(target_msg, "\n".join(lines))
+
     async def _run_scan(target_msg, timeframe: str, top_n: int, title: str):
-        await target_msg.reply_text(f"🔍 *{title}* ({timeframe}) chal raha hai...\nSaare markets + 5 YouTube strategies + 11 skills + Time Machine check ho rahe hain.", parse_mode=ParseMode.MARKDOWN)
+        await target_msg.reply_text(
+            f"🔍 *{title}* ({timeframe}) chal raha hai...\nSaare markets + 5 YouTube strategies + 11 skills + Time Machine check ho rahe hain.",
+            parse_mode=ParseMode.MARKDOWN,
+        )
         watchlist = load_watchlist()
         scan = await asyncio.to_thread(scan_watchlist, watchlist, timeframe, top_n, True)
 
@@ -124,6 +143,9 @@ def build_telegram_application():
         for idx, setup in enumerate(scan["top_trades"], 1):
             header = f"🏆 *Setup #{idx} of {len(scan['top_trades'])}*\n"
             await send_reply(target_msg, header + format_telegram_report(setup))
+
+    async def cmd_live(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await _run_live_prices(update.message)
 
     async def cmd_trade(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _run_scan(update.message, "15m", 1, "Best Position Deep Scan")
@@ -211,6 +233,8 @@ def build_telegram_application():
             await _run_scan(q.message, "5m", 2, "Fast 5m Scalping Scan")
         elif data == "act_daily":
             await _run_scan(q.message, "15m", 3, "Daily Top 3 Tested Setups (1:3 R:R)")
+        elif data == "act_live":
+            await _run_live_prices(q.message)
         elif data == "act_status":
             items = load_watchlist()
             lines = ["🕒 *Live Market Open / Closed Status (IST):*\n"]
@@ -221,15 +245,13 @@ def build_telegram_application():
         elif data == "act_demo":
             txt = await asyncio.to_thread(generate_demo_trade_report)
             await send_reply(q.message, txt)
-        elif data == "act_watchlist":
-            items = load_watchlist()
-            lines = [f"• *{x['id']}* — {x['name']} ({check_market_session_status(x)['status_badge']})" for x in items]
-            await send_reply(q.message, "📋 *Active Watchlist:*\n" + "\n".join(lines))
 
     async def handle_plain_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         txt = (update.message.text or "").strip().lower()
         if txt in {"trade", "best trade", "scan", "signal", "tip"}:
             await cmd_trade(update, context)
+        elif txt in {"live", "price", "prices", "rate"}:
+            await cmd_live(update, context)
         elif txt in {"scalp", "5m"}:
             await cmd_scalp(update, context)
         elif txt in {"daily", "top 3", "3 trade"}:
@@ -247,6 +269,7 @@ def build_telegram_application():
     app = Application.builder().token(token).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_start))
+    app.add_handler(CommandHandler("live", cmd_live))
     app.add_handler(CommandHandler("trade", cmd_trade))
     app.add_handler(CommandHandler("scalp", cmd_scalp))
     app.add_handler(CommandHandler("intraday", cmd_intraday))
