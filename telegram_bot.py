@@ -40,6 +40,34 @@ SESSION_TIMES_IST = [
 ]
 
 
+
+async def _send_and_pin(bot, chat_id, text: str, reply_markup=None, pin: bool = True):
+    """Send Telegram message with Markdown->Plain fallback and auto-pin important alerts."""
+    from telegram.constants import ParseMode
+
+    try:
+        sent = await bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode=ParseMode.MARKDOWN,
+            disable_web_page_preview=True,
+            reply_markup=reply_markup,
+        )
+    except Exception:
+        sent = await bot.send_message(
+            chat_id=chat_id,
+            text=text.replace("*", "").replace("`", ""),
+            disable_web_page_preview=True,
+            reply_markup=reply_markup,
+        )
+    if pin and sent:
+        try:
+            await bot.pin_chat_message(chat_id=chat_id, message_id=sent.message_id, disable_notification=True)
+        except Exception as pin_err:
+            logger.warning("Pin skipped: %s", pin_err)
+    return sent
+
+
 def _main_keyboard():
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -88,20 +116,25 @@ def build_telegram_application():
     from telegram.constants import ParseMode
     from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-    async def send_reply(target_msg, text: str, with_menu: bool = True):
+    async def send_reply(target_msg, text: str, with_menu: bool = True, pin: bool = False):
         chunks = [text[i : i + 3800] for i in range(0, len(text), 3800)]
         for idx, chunk in enumerate(chunks):
             kb = _main_keyboard() if (with_menu and idx == len(chunks) - 1) else None
             try:
-                await target_msg.reply_text(chunk, parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True, reply_markup=kb)
+                sent = await target_msg.reply_text(chunk, parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True, reply_markup=kb)
             except Exception as md_err:
                 logger.warning("Markdown fallback: %s", md_err)
-                await target_msg.reply_text(chunk.replace("*", "").replace("`", ""), disable_web_page_preview=True, reply_markup=kb)
+                sent = await target_msg.reply_text(chunk.replace("*", "").replace("`", ""), disable_web_page_preview=True, reply_markup=kb)
+            if pin and idx == 0 and sent:
+                try:
+                    await sent.pin(disable_notification=True)
+                except Exception as pin_err:
+                    logger.warning("Pin skipped: %s", pin_err)
 
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cfg = load_settings()
         msg = (
-            "🚀 *TradePilot11 v3.4 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
+            "🚀 *TradePilot11 v3.6 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
             "• 📊 *Weekly + Daily + 4H + 1H + 15m/5m* पूरा टॉप-डाउन एनालिसिस\n"
             "• ⏰ *सही ट्रेड टाइमिंग (Killzone)* — हर मार्केट का अगला बेस्ट टाइम\n"
             "• 📰 *बड़ी ब्रेकिंग न्यूज़ अलर्ट* — हर 15 मिनट में ऑटो-चेक\n"
@@ -130,7 +163,7 @@ def build_telegram_application():
         await target_msg.reply_text("📰 बड़ी मार्केट-मूविंग न्यूज़ चेक हो रही है...")
         wl_names = [x["id"] for x in load_watchlist() if x["id"] not in {"XAUUSD", "BTCUSDT", "NIFTY50", "BANKNIFTY", "EURUSD"}]
         alerts = await asyncio.to_thread(scan_high_impact_news, wl_names, False)
-        await send_reply(target_msg, format_news_telegram(alerts))
+        await send_reply(target_msg, format_news_telegram(alerts), pin=bool(alerts))
 
     async def _run_macro(target_msg, query: str = ""):
         targets = [resolve_symbol(query)] if query else load_watchlist()[:3]
@@ -153,7 +186,7 @@ def build_telegram_application():
                 await send_reply(target_msg, format_scan_summary_no_trade(scan))
                 return
             for idx, setup in enumerate(scan["top_trades"], 1):
-                await send_reply(target_msg, f"🏆 *सेटअप #{idx}*\n" + format_telegram_report(setup))
+                await send_reply(target_msg, f"🏆 *सेटअप #{idx}*\n" + format_telegram_report(setup), pin=True)
         except asyncio.TimeoutError:
             await send_reply(target_msg, "⏱️ डेटा सर्वर धीमा था (45s timeout)। कृपया दोबारा ट्राई करें।")
         except Exception as exc:
@@ -258,10 +291,7 @@ async def daily_session_scheduler(bot_app):
                         msg = f"⏰ *{label} ऑटो-अलर्ट*\n" + format_telegram_report(scan["top_trades"][0])
                     else:
                         msg = f"⏰ *{label} अपडेट*\n\n" + format_scan_summary_no_trade(scan)[:3700]
-                    try:
-                        await bot_app.bot.send_message(chat_id=chat_id, text=msg, parse_mode=ParseMode.MARKDOWN, reply_markup=_main_keyboard())
-                    except Exception:
-                        await bot_app.bot.send_message(chat_id=chat_id, text=msg.replace("*", "").replace("`", ""), reply_markup=_main_keyboard())
+                    await _send_and_pin(bot_app.bot, chat_id, msg, reply_markup=_main_keyboard(), pin=(scan["tradeable_count"] > 0))
         except Exception as exc:
             logger.error("Scheduler error: %s", exc)
         await asyncio.sleep(30)
@@ -281,10 +311,7 @@ async def breaking_news_auto_pusher(bot_app):
             fresh = await asyncio.to_thread(scan_high_impact_news, wl_custom, True)
             if fresh:
                 txt = format_news_telegram(fresh[:3], header="🚨 *बड़ी मार्केट-मूविंग ब्रेकिंग न्यूज़ अलर्ट*")
-                try:
-                    await bot_app.bot.send_message(chat_id=chat_id, text=txt, parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True, reply_markup=_main_keyboard())
-                except Exception:
-                    await bot_app.bot.send_message(chat_id=chat_id, text=txt.replace("*", "").replace("`", ""), disable_web_page_preview=True, reply_markup=_main_keyboard())
+                await _send_and_pin(bot_app.bot, chat_id, txt, reply_markup=_main_keyboard(), pin=True)
         except Exception as exc:
             logger.error("News radar error: %s", exc)
 
@@ -333,10 +360,7 @@ async def auto_opportunity_radar(bot_app):
                                 f"_ऑटो 15-मिनट रडार ने कन्फर्म सेटअप पकड़ा है:_\n\n"
                                 + format_telegram_report(best)
                             )
-                            try:
-                                await bot_app.bot.send_message(chat_id=chat_id, text=msg, parse_mode=ParseMode.MARKDOWN, reply_markup=_main_keyboard())
-                            except Exception:
-                                await bot_app.bot.send_message(chat_id=chat_id, text=msg.replace("*", "").replace("`", ""), reply_markup=_main_keyboard())
+                            await _send_and_pin(bot_app.bot, chat_id, msg, reply_markup=_main_keyboard(), pin=True)
         except Exception as exc:
             logger.error("Auto opportunity radar error: %s", exc)
         await asyncio.sleep(900)  # Scan every 15 minutes
