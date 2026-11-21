@@ -1,14 +1,10 @@
 """
-TradePilot11 v3.0 - Institutional Pro Strategy Engine
-Combines:
-1. 3-Month (90-Day) Top-Down Institutional Macro Analysis:
-   - Wyckoff 4-Stage Cycle (Accumulation, Markup, Distribution, Markdown/Crash)
-   - ICT Premium vs. Discount Zone (50% Equilibrium of 3-Month Range)
-   - 30-Day & 90-Day Major Liquidity Pools (Buy-Side & Sell-Side Liquidity)
-   - Institutional Crash Risk / Climax Detection
-2. 5 Proven YouTube Intraday/Scalping Strategies (ICT/SMC Sweep+FVG, EMA+VWAP, BOS/ORB, MACD+RSI)
-3. Real-Time IST Market Open/Closed/Weekend/NSE Holiday Checker
-4. Strict Sideways Filter + Next Breakout Watch Levels
+TradePilot11 v3.2 - Simple Hindi/Hinglish Pro Institutional Engine
+Includes:
+- Full Multi-Timeframe Top-Down Alignment: Weekly (1W) -> Daily (1D) -> 4H -> 1H -> 15m/5m
+- Exact IST Killzone / Best Trade Timing Calculator (tells user exact next trade window)
+- 3-Month Wyckoff Institutional Cycle + ICT Premium/Discount in simple Hindi/Hinglish
+- 5 Proven YouTube Strategies + Strict Sideways Filter + Exact Breakout Watch Levels
 """
 
 from __future__ import annotations
@@ -26,6 +22,59 @@ NSE_HOLIDAYS = {
 }
 
 
+def get_killzone_timing(asset: Dict[str, Any], now_utc: Optional[dt.datetime] = None) -> Dict[str, Any]:
+    """Return whether current IST time is a Pro Killzone + exact next best trade timing."""
+    utc_now = now_utc or dt.datetime.utcnow()
+    ist = utc_now + dt.timedelta(hours=5, minutes=30)
+    mins = ist.hour * 60 + ist.minute
+    wd = ist.weekday()
+    cat = (asset.get("category") or "").lower()
+
+    if cat == "crypto":
+        if 18 * 60 + 30 <= mins <= 22 * 60 + 30:
+            return {"in_killzone": True, "label": "🟢 अभी बेस्ट टाइम है (NY Crypto Session: 6:30 PM - 10:30 PM IST)", "next_window": "अभी एक्टिव है"}
+        if 5 * 60 + 30 <= mins <= 8 * 60 + 30:
+            return {"in_killzone": True, "label": "🟢 अभी बेस्ट टाइम है (Asia Open: 5:30 AM - 8:30 AM IST)", "next_window": "अभी एक्टिव है"}
+        if mins < 5 * 60 + 30:
+            nxt = "आज सुबह 5:30 AM IST (Asia Open)"
+        elif mins < 18 * 60 + 30:
+            nxt = "आज शाम 6:30 PM IST (NY Open — सबसे बड़े मूव्स)"
+        else:
+            nxt = "कल सुबह 5:30 AM IST (Asia Open)"
+        return {"in_killzone": False, "label": "🟡 अभी लो-वॉल्यूम टाइम है", "next_window": nxt}
+
+    if cat == "india":
+        if wd >= 5:
+            return {"in_killzone": False, "label": "🔴 वीकेंड — मार्केट बंद", "next_window": "सोमवार सुबह 9:20 AM IST (NSE Open)"}
+        if 9 * 60 + 20 <= mins <= 11 * 60:
+            return {"in_killzone": True, "label": "🟢 अभी बेस्ट टाइम है (India Morning Momentum: 9:20 - 11:00 AM IST)", "next_window": "अभी एक्टिव है"}
+        if 13 * 60 + 30 <= mins <= 15 * 60:
+            return {"in_killzone": True, "label": "🟢 अभी बेस्ट टाइम है (Europe Overlap: 1:30 - 3:00 PM IST)", "next_window": "अभी एक्टिव है"}
+        if mins < 9 * 60 + 20:
+            nxt = "आज सुबह 9:20 AM IST"
+        elif mins < 13 * 60 + 30:
+            nxt = "आज दोपहर 1:30 PM IST"
+        else:
+            nxt = "अगले ट्रेडिंग दिन सुबह 9:20 AM IST"
+        return {"in_killzone": False, "label": "🟡 अभी प्राइम टाइम नहीं है", "next_window": nxt}
+
+    # Gold & Forex
+    is_weekend = (wd == 5 and mins >= 150) or (wd == 6) or (wd == 0 and mins < 210)
+    if is_weekend:
+        return {"in_killzone": False, "label": "🔴 वीकेंड — मार्केट बंद", "next_window": "सोमवार दोपहर 1:30 PM IST (London Killzone)"}
+    if 13 * 60 + 30 <= mins <= 16 * 60 + 30:
+        return {"in_killzone": True, "label": "🟢 अभी बेस्ट टाइम है (London Killzone: 1:30 - 4:30 PM IST)", "next_window": "अभी एक्टिव है"}
+    if 18 * 60 <= mins <= 21 * 60 + 30:
+        return {"in_killzone": True, "label": "🟢 अभी बेस्ट टाइम है (New York Killzone: 6:00 - 9:30 PM IST)", "next_window": "अभी एक्टिव है"}
+    if mins < 13 * 60 + 30:
+        nxt = "आज दोपहर 1:30 PM IST (London Killzone)"
+    elif mins < 18 * 60:
+        nxt = "आज शाम 6:00 PM IST (New York Killzone)"
+    else:
+        nxt = "कल दोपहर 1:30 PM IST (London Killzone)"
+    return {"in_killzone": False, "label": "🟡 अभी स्लो सेशन है", "next_window": nxt}
+
+
 def check_market_session_status(asset: Dict[str, Any], now_utc: Optional[dt.datetime] = None) -> Dict[str, Any]:
     utc_now = now_utc or dt.datetime.utcnow()
     ist_now = utc_now + dt.timedelta(hours=5, minutes=30)
@@ -33,25 +82,26 @@ def check_market_session_status(asset: Dict[str, Any], now_utc: Optional[dt.date
     date_str = ist_now.strftime("%Y-%m-%d")
     time_mins = ist_now.hour * 60 + ist_now.minute
     cat = (asset.get("category") or "").lower()
+    kz = get_killzone_timing(asset, utc_now)
 
     if cat == "crypto":
-        return {"is_open": True, "status_badge": "🟢 OPEN (24/7 Live)", "reason": "Crypto 24/7 chalta hai", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
+        return {"is_open": True, "status_badge": "🟢 खुला है (24/7 लाइव)", "reason": "Crypto 24/7 चलता है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
     if cat == "india":
         if date_str in NSE_HOLIDAYS:
-            return {"is_open": False, "status_badge": "🔴 CLOSED (NSE Holiday)", "reason": "Aaj NSE/Indian market chhutti hai", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
+            return {"is_open": False, "status_badge": "🔴 बंद (सरकारी/NSE छुट्टी)", "reason": "आज इंडियन मार्केट की छुट्टी है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
         if wd >= 5:
-            return {"is_open": False, "status_badge": "🔴 CLOSED (Weekend)", "reason": "Indian market Sat/Sun band (Mon 9:15 AM IST khulega)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
+            return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "शनिवार-रविवार बंद (सोमवार 9:15 AM IST खुलेगा)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
         if 9 * 60 + 15 <= time_mins <= 15 * 60 + 30:
-            return {"is_open": True, "status_badge": "🟢 OPEN (NSE Live)", "reason": "NSE live session chal raha hai", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
-        return {"is_open": False, "status_badge": "🔴 CLOSED (After Hours)", "reason": "Indian market timings 9:15 AM - 3:30 PM IST", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
+            return {"is_open": True, "status_badge": "🟢 खुला है (NSE लाइव)", "reason": "इंडियन मार्केट लाइव चल रहा है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+        return {"is_open": False, "status_badge": "🔴 बंद (समय समाप्त)", "reason": "इंडियन मार्केट समय: सुबह 9:15 - दोपहर 3:30 IST", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
     if cat in ("commodity", "forex"):
         is_weekend_closed = (wd == 5 and time_mins >= 150) or (wd == 6) or (wd == 0 and time_mins < 210)
         if is_weekend_closed:
-            return {"is_open": False, "status_badge": "🔴 CLOSED (Weekend)", "reason": "Gold/Forex weekend par band (Mon ~3:30 AM IST khulega)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
-        return {"is_open": True, "status_badge": "🟢 OPEN (Global Live)", "reason": "Global Gold/Forex session active hai", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
+            return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "Gold/Forex वीकेंड पर बंद (सोमवार सुबह ~3:30 AM IST खुलेगा)", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+        return {"is_open": True, "status_badge": "🟢 खुला है (ग्लोबल लाइव)", "reason": "ग्लोबल Gold/Forex सेशन चालू है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
     if wd >= 5:
-        return {"is_open": False, "status_badge": "🔴 CLOSED (Weekend)", "reason": "Market weekend par band hai", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
-    return {"is_open": True, "status_badge": "🟢 OPEN", "reason": "Market active session", "ist_time": ist_now.strftime("%d %b %I:%M %p IST")}
+        return {"is_open": False, "status_badge": "🔴 बंद (वीकेंड)", "reason": "वीकेंड पर बंद", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
+    return {"is_open": True, "status_badge": "🟢 खुला है", "reason": "मार्केट चालू है", "ist_time": ist_now.strftime("%d %b %I:%M %p IST"), "killzone": kz}
 
 
 def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
@@ -105,22 +155,48 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
+def _trend_tag(df: Optional[pd.DataFrame], short_span: int = 20, long_span: int = 50) -> str:
+    if df is None or len(df) < 12:
+        return "⚪ N/A"
+    c = df["close"]
+    e1 = float(c.ewm(span=min(short_span, len(df)), adjust=False).mean().iloc[-1])
+    e2 = float(c.ewm(span=min(long_span, len(df)), adjust=False).mean().iloc[-1])
+    last = float(c.iloc[-1])
+    if last > e1 > e2:
+        return "🟢 ऊपर (Bullish)"
+    if last < e1 < e2:
+        return "🔴 नीचे (Bearish)"
+    return "🟡 साइडवेज"
+
+
+def compute_mtf_matrix(df_daily: Optional[pd.DataFrame], df_htf: Optional[pd.DataFrame], df_entry: pd.DataFrame) -> Dict[str, str]:
+    """Top-Down Weekly + Daily + 4H + 1H + Entry trend matrix (zero extra API calls!)."""
+    df_weekly = None
+    if df_daily is not None and len(df_daily) >= 35:
+        try:
+            df_weekly = df_daily.resample("W").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+        except Exception:
+            df_weekly = None
+
+    df_4h = None
+    if df_htf is not None and len(df_htf) >= 24:
+        try:
+            df_4h = df_htf.resample("4h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+        except Exception:
+            df_4h = None
+
+    return {
+        "weekly": _trend_tag(df_weekly, 8, 20),
+        "daily": _trend_tag(df_daily, 20, 50),
+        "h4": _trend_tag(df_4h, 15, 35),
+        "h1": _trend_tag(df_htf, 20, 50),
+        "entry": _trend_tag(df_entry, 20, 50),
+    }
+
+
 def analyze_3month_macro(df_daily: Optional[pd.DataFrame]) -> Dict[str, Any]:
-    """
-    Professional Top-Down 1-to-3 Month Institutional Macro Analysis:
-    - 30-day & 90-day returns and major liquidity pools
-    - Wyckoff Market Cycle (Accumulation, Markup, Distribution, Markdown/Crash)
-    - ICT Premium (>50%) vs Discount (<50%) Zone
-    - Institutional Crash/Distribution Risk Flag
-    """
     if df_daily is None or len(df_daily) < 35:
-        return {
-            "available": False,
-            "wyckoff_phase": "UNKNOWN",
-            "pd_zone": "N/A",
-            "macro_bias": "NEUTRAL",
-            "summary": "3-month daily macro data abhi unavailable hai.",
-        }
+        return {"available": False, "wyckoff_phase": "डेटा उपलब्ध नहीं", "pd_zone": "N/A", "macro_bias": "NEUTRAL"}
 
     d = compute_indicators(df_daily.tail(120))
     last = d.iloc[-1]
@@ -129,7 +205,6 @@ def analyze_3month_macro(df_daily: Optional[pd.DataFrame]) -> Dict[str, Any]:
 
     last_30 = d.tail(30)
     last_90 = d.tail(min(90, len(d)))
-
     ret_30d = ((close / float(last_30["close"].iloc[0])) - 1.0) * 100.0
     ret_90d = ((close / float(last_90["close"].iloc[0])) - 1.0) * 100.0
 
@@ -138,59 +213,37 @@ def analyze_3month_macro(df_daily: Optional[pd.DataFrame]) -> Dict[str, Any]:
     eq_90d = (high_90d + low_90d) / 2.0
     range_pos_pct = ((close - low_90d) / max(high_90d - low_90d, 1e-9)) * 100.0
 
-    # ICT Premium vs Discount
     if range_pos_pct >= 55.0:
-        pd_zone = f"PREMIUM ZONE ({range_pos_pct:.0f}% of 3M Range — Mehanga Zone, Smart Money yaha sell/distribute karta hai)"
+        pd_zone = f"महंगा ज़ोन / Premium ({range_pos_pct:.0f}% — बड़े खिलाड़ी यहाँ बेचते हैं)"
     elif range_pos_pct <= 45.0:
-        pd_zone = f"DISCOUNT ZONE ({range_pos_pct:.0f}% of 3M Range — Sasta Zone, Smart Money yaha buy/accumulate karta hai)"
+        pd_zone = f"सस्ता ज़ोन / Discount ({range_pos_pct:.0f}% — बड़े खिलाड़ी यहाँ खरीदते हैं)"
     else:
-        pd_zone = f"EQUILIBRIUM ({range_pos_pct:.0f}% of 3M Range — Beech ka fair value zone)"
+        pd_zone = f"बीच का ज़ोन / Equilibrium ({range_pos_pct:.0f}%)"
 
-    # Wyckoff 4-Stage Institutional Cycle
-    ema20, ema50 = float(last["ema20"]), float(last["ema50"])
-    adx_d = float(last["adx"])
+    ema20, ema50, adx_d = float(last["ema20"]), float(last["ema50"]), float(last["adx"])
     vol_ratio_5d = float(d["volume"].tail(5).mean()) / max(float(d["vol_sma20"].iloc[-1]), 1e-9)
 
     if close > ema20 > ema50 and adx_d >= 20:
-        wyckoff = "MARKUP (Institutional Uptrend — Big Players Rally Chala Rahe Hain)"
-        macro_bias = "BULLISH"
+        wyckoff, macro_bias = "तेज़ी का चरण / Markup (बड़े खिलाड़ी ऊपर ले जा रहे हैं)", "BULLISH"
     elif close < ema20 < ema50 and adx_d >= 20:
-        wyckoff = "MARKDOWN / CRASH PHASE (Institutional Selling — Niche ka Strong Trend)"
-        macro_bias = "BEARISH"
+        wyckoff, macro_bias = "गिरावट का चरण / Markdown (बड़े खिलाड़ी बेच रहे हैं)", "BEARISH"
     elif range_pos_pct >= 65.0 and adx_d < 22:
-        wyckoff = "DISTRIBUTION (Top par Big Banks/Institutions Retail ko Bechna Shuru Kar Rahe Hain)"
-        macro_bias = "CAUTION_TOP"
+        wyckoff, macro_bias = "टॉप पर बिकवाली / Distribution (ऊपर से गिरने का खतरा)", "CAUTION_TOP"
     elif range_pos_pct <= 35.0 and adx_d < 22:
-        wyckoff = "ACCUMULATION (Bottom par Smart Money Chupke se Kharidari Kar Raha Hai)"
-        macro_bias = "ACCUMULATING"
+        wyckoff, macro_bias = "नीचे खरीदारी / Accumulation (चुपके से स्मार्ट मनी खरीद रहा है)", "ACCUMULATING"
     else:
-        wyckoff = "RE-ACCUMULATION / TRANSITION RANGE"
-        macro_bias = "NEUTRAL"
+        wyckoff, macro_bias = "रेंज / बदलाव का समय (Transition)", "NEUTRAL"
 
-    # Crash Warning Check
-    drawdown_from_90d_high = ((close - high_90d) / max(high_90d, 1e-9)) * 100.0
-    crash_warning = drawdown_from_90d_high <= -10.0 and close < ema50
-    crash_note = (
-        f"⚠️ HIGH CRASH/DUMP RISK (3M High se {drawdown_from_90d_high:.1f}% down + below 50D EMA)"
-        if crash_warning
-        else f"✅ Normal Macro Volatility (3M High se {drawdown_from_90d_high:.1f}%)"
-    )
+    drawdown = ((close - high_90d) / max(high_90d, 1e-9)) * 100.0
+    crash_warning = drawdown <= -10.0 and close < ema50
+    crash_note = f"⚠️ क्रैश/गिरावट का खतरा (3M हाई से {drawdown:.1f}% नीचे)" if crash_warning else f"✅ सामान्य चाल (3M हाई से {drawdown:.1f}%)"
 
     return {
-        "available": True,
-        "ret_30d_pct": round(ret_30d, 2),
-        "ret_90d_pct": round(ret_90d, 2),
-        "high_90d": round(high_90d, dec),
-        "low_90d": round(low_90d, dec),
-        "equilibrium_90d": round(eq_90d, dec),
-        "range_pos_pct": round(range_pos_pct, 1),
-        "pd_zone": pd_zone,
-        "wyckoff_phase": wyckoff,
-        "macro_bias": macro_bias,
-        "daily_adx": round(adx_d, 1),
-        "inst_vol_ratio": round(vol_ratio_5d, 2),
-        "crash_warning": crash_warning,
-        "crash_note": crash_note,
+        "available": True, "ret_30d_pct": round(ret_30d, 2), "ret_90d_pct": round(ret_90d, 2),
+        "high_90d": round(high_90d, dec), "low_90d": round(low_90d, dec), "equilibrium_90d": round(eq_90d, dec),
+        "range_pos_pct": round(range_pos_pct, 1), "pd_zone": pd_zone, "wyckoff_phase": wyckoff,
+        "macro_bias": macro_bias, "daily_adx": round(adx_d, 1), "inst_vol_ratio": round(vol_ratio_5d, 2),
+        "crash_warning": crash_warning, "crash_note": crash_note,
     }
 
 
@@ -201,36 +254,29 @@ def detect_sideways_regime(df: pd.DataFrame) -> Dict[str, Any]:
     ema_spread_pct = abs(float(last["ema20"]) - float(last["ema50"])) / float(last["close"]) * 100.0
 
     recent = df.tail(16)
-    above = (recent["close"] > recent["ema20"]).astype(int)
-    ema_crosses = int(above.diff().abs().sum())
+    ema_crosses = int((recent["close"] > recent["ema20"]).astype(int).diff().abs().sum())
 
     reasons: List[str] = []
     if adx < 20.0:
-        reasons.append(f"ADX weak hai ({adx:.1f} < 20) — strong trend momentum nahi")
+        reasons.append(f"ट्रेंड कमजोर है (ADX {adx:.1f} < 20 — मार्केट में दम नहीं)")
     if ema_spread_pct < 0.08 and bb_width < 0.45:
-        reasons.append(f"EMA20/50 chipke hue hain ({ema_spread_pct:.2f}%) + BB Squeeze ({bb_width:.2f}%)")
+        reasons.append(f"प्राइस बहुत छोटी रेंज में फंसा है (BB Squeeze {bb_width:.2f}%)")
     if ema_crosses >= 6:
-        reasons.append(f"Range whipsaw/chop ({ema_crosses} baar EMA20 cross hua last 16 candles me)")
+        reasons.append(f"बार-बार ऊपर-नीचे झटके (Choppy — {ema_crosses} बार EMA20 कटा)")
 
     is_sideways = len(reasons) >= 1 and (adx < 20.0 or ema_crosses >= 6 or (ema_spread_pct < 0.08 and bb_width < 0.45))
-
     return {
-        "is_sideways": bool(is_sideways),
-        "adx": round(adx, 2),
-        "bb_width_pct": round(bb_width, 3),
-        "ema_spread_pct": round(ema_spread_pct, 3),
-        "ema_crosses_16": ema_crosses,
-        "reasons": reasons,
-        "verdict": "SIDEWAYS / CHOPPY — NO TRADE" if is_sideways else "TRENDING / TRADEABLE",
+        "is_sideways": bool(is_sideways), "adx": round(adx, 2), "bb_width_pct": round(bb_width, 3),
+        "ema_spread_pct": round(ema_spread_pct, 3), "ema_crosses_16": ema_crosses, "reasons": reasons,
+        "verdict": "साइडवेज मार्केट — अभी ट्रेड न लें" if is_sideways else "ट्रेंडिंग मार्केट — ट्रेड के लायक",
     }
 
 
 def detect_fvg_and_sweep(df: pd.DataFrame) -> Dict[str, Any]:
     if len(df) < 25:
-        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "NONE", "score": 0, "detail": "Insufficient candles"}
+        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "NONE", "score": 0, "detail": "डेटा कम है"}
     c_prev2, c_curr = df.iloc[-3], df.iloc[-1]
-    recent_low = float(df["low"].iloc[-15:-3].min())
-    recent_high = float(df["high"].iloc[-15:-3].max())
+    recent_low, recent_high = float(df["low"].iloc[-15:-3].min()), float(df["high"].iloc[-15:-3].max())
 
     bull_fvg = float(c_curr["low"]) > float(c_prev2["high"])
     bear_fvg = float(c_curr["high"]) < float(c_prev2["low"])
@@ -238,32 +284,25 @@ def detect_fvg_and_sweep(df: pd.DataFrame) -> Dict[str, Any]:
     bear_sweep = float(df["high"].iloc[-4:].max()) >= recent_high * 0.9995 and float(c_curr["close"]) < float(c_curr["open"]) and float(c_curr["close"]) < recent_high
 
     if bull_sweep or (bull_fvg and float(c_curr["close"]) > float(c_curr["ema20"])):
-        pts = 26 if (bull_sweep and bull_fvg) else 18
-        detail = "Bullish Liquidity Sweep + FVG Displacement" if (bull_sweep and bull_fvg) else ("Bullish FVG bana hai" if bull_fvg else "Bullish Liquidity Sweep")
-        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "BUY", "score": pts, "detail": detail}
+        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "BUY", "score": 26 if (bull_sweep and bull_fvg) else 18, "detail": "नीचे से स्मार्ट मनी की खरीद (Bullish Sweep/FVG)"}
     if bear_sweep or (bear_fvg and float(c_curr["close"]) < float(c_curr["ema20"])):
-        pts = 26 if (bear_sweep and bear_fvg) else 18
-        detail = "Bearish Liquidity Sweep + FVG Displacement" if (bear_sweep and bear_fvg) else ("Bearish FVG bana hai" if bear_fvg else "Bearish Liquidity Sweep")
-        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "SELL", "score": pts, "detail": detail}
-    return {"name": "ICT / SMC (Sweep + FVG)", "signal": "NONE", "score": 0, "detail": "Koi fresh sweep ya FVG trigger nahi"}
+        return {"name": "ICT / SMC (Sweep + FVG)", "signal": "SELL", "score": 26 if (bear_sweep and bear_fvg) else 18, "detail": "ऊपर से स्मार्ट मनी की बिकवाली (Bearish Sweep/FVG)"}
+    return {"name": "ICT / SMC (Sweep + FVG)", "signal": "NONE", "score": 0, "detail": "कोई फ्रेश Sweep या FVG नहीं बना"}
 
 
 def detect_ema_vwap_pullback(df: pd.DataFrame) -> Dict[str, Any]:
     last, prev = df.iloc[-1], df.iloc[-2]
-    close = float(last["close"])
-    ema20, ema50, ema200 = float(last["ema20"]), float(last["ema50"]), float(last["ema200"])
+    close, ema20, ema50, ema200 = float(last["close"]), float(last["ema20"]), float(last["ema50"]), float(last["ema200"])
     vwap, rsi = float(last["vwap"]), float(last["rsi"])
 
-    bull_stack = ema20 > ema50 and close > ema20
-    bear_stack = ema20 < ema50 and close < ema20
-    touched_bull_zone = bool((df["low"].tail(5) <= df["ema20"].tail(5) * 1.003).any())
-    touched_bear_zone = bool((df["high"].tail(5) >= df["ema20"].tail(5) * 0.997).any())
+    touched_bull = bool((df["low"].tail(5) <= df["ema20"].tail(5) * 1.003).any())
+    touched_bear = bool((df["high"].tail(5) >= df["ema20"].tail(5) * 0.997).any())
 
-    if bull_stack and close >= vwap * 0.998 and 45 <= rsi <= 72 and float(last["close"]) > float(prev["open"]):
-        return {"name": "EMA 20/50/200 + VWAP", "signal": "BUY", "score": 24 if (touched_bull_zone and close > ema200) else 18, "detail": f"Bullish stack + VWAP support (RSI {rsi:.1f})"}
-    if bear_stack and close <= vwap * 1.002 and 28 <= rsi <= 55 and float(last["close"]) < float(prev["open"]):
-        return {"name": "EMA 20/50/200 + VWAP", "signal": "SELL", "score": 24 if (touched_bear_zone and close < ema200) else 18, "detail": f"Bearish stack + VWAP resistance (RSI {rsi:.1f})"}
-    return {"name": "EMA 20/50/200 + VWAP", "signal": "NONE", "score": 0, "detail": f"Clean pullback nahi (RSI {rsi:.1f})"}
+    if ema20 > ema50 and close > ema20 and close >= vwap * 0.998 and 45 <= rsi <= 72 and float(last["close"]) > float(prev["open"]):
+        return {"name": "EMA + VWAP ट्रेंड पुलबैक", "signal": "BUY", "score": 24 if (touched_bull and close > ema200) else 18, "detail": f"अपट्रेंड सपोर्ट से बाउंस (RSI {rsi:.0f})"}
+    if ema20 < ema50 and close < ema20 and close <= vwap * 1.002 and 28 <= rsi <= 55 and float(last["close"]) < float(prev["open"]):
+        return {"name": "EMA + VWAP ट्रेंड पुलबैक", "signal": "SELL", "score": 24 if (touched_bear and close < ema200) else 18, "detail": f"डाउनट्रेंड रेजिस्टेंस से रिजेक्शन (RSI {rsi:.0f})"}
+    return {"name": "EMA + VWAP ट्रेंड पुलबैक", "signal": "NONE", "score": 0, "detail": f"साफ पुलबैक नहीं मिला (RSI {rsi:.0f})"}
 
 
 def detect_bos_breakout(df: pd.DataFrame) -> Dict[str, Any]:
@@ -274,20 +313,20 @@ def detect_bos_breakout(df: pd.DataFrame) -> Dict[str, Any]:
     vol_ratio = float(last["volume"]) / max(float(last["vol_sma20"]), 1e-9)
 
     if close > sh and float(last["plus_di"]) > float(last["minus_di"]):
-        return {"name": "BOS / Range Breakout", "signal": "BUY", "score": 22 if vol_ratio >= 1.2 else 15, "detail": f"Swing High break (Vol {vol_ratio:.1f}x)"}
+        return {"name": "ब्रेकआउट (BOS / ORB)", "signal": "BUY", "score": 22 if vol_ratio >= 1.2 else 15, "detail": f"ऊपर की रेंज टूटी (वॉल्यूम {vol_ratio:.1f}x)"}
     if close < sl and float(last["minus_di"]) > float(last["plus_di"]):
-        return {"name": "BOS / Range Breakout", "signal": "SELL", "score": 22 if vol_ratio >= 1.2 else 15, "detail": f"Swing Low break (Vol {vol_ratio:.1f}x)"}
-    return {"name": "BOS / Range Breakout", "signal": "NONE", "score": 0, "detail": "Price abhi 10-bar range ke andar hai"}
+        return {"name": "ब्रेकआउट (BOS / ORB)", "signal": "SELL", "score": 22 if vol_ratio >= 1.2 else 15, "detail": f"नीचे का सपोर्ट टूटा (वॉल्यूम {vol_ratio:.1f}x)"}
+    return {"name": "ब्रेकआउट (BOS / ORB)", "signal": "NONE", "score": 0, "detail": "प्राइस अभी पुरानी रेंज के अंदर है"}
 
 
 def detect_macd_rsi_momentum(df: pd.DataFrame) -> Dict[str, Any]:
     last, prev = df.iloc[-1], df.iloc[-2]
     macd_h, prev_h, rsi = float(last["macd_hist"]), float(prev["macd_hist"]), float(last["rsi"])
     if macd_h > 0 and macd_h >= prev_h and 50 <= rsi <= 70:
-        return {"name": "MACD + RSI Momentum", "signal": "BUY", "score": 16, "detail": f"Bullish MACD expansion + RSI {rsi:.1f}"}
+        return {"name": "MACD + RSI मोमेंटम", "signal": "BUY", "score": 16, "detail": f"तेज़ी का मोमेंटम बढ़ रहा है (RSI {rsi:.0f})"}
     if macd_h < 0 and macd_h <= prev_h and 30 <= rsi <= 50:
-        return {"name": "MACD + RSI Momentum", "signal": "SELL", "score": 16, "detail": f"Bearish MACD expansion + RSI {rsi:.1f}"}
-    return {"name": "MACD + RSI Momentum", "signal": "NONE", "score": 0, "detail": f"Momentum neutral/flat (RSI {rsi:.1f})"}
+        return {"name": "MACD + RSI मोमेंटम", "signal": "SELL", "score": 16, "detail": f"गिरावट का मोमेंटम बढ़ रहा है (RSI {rsi:.0f})"}
+    return {"name": "MACD + RSI मोमेंटम", "signal": "NONE", "score": 0, "detail": f"मोमेंटम धीमा/न्यूट्रल है (RSI {rsi:.0f})"}
 
 
 def compute_watch_levels(df: pd.DataFrame, min_rr: float = 3.0) -> Dict[str, Any]:
@@ -307,14 +346,9 @@ def compute_watch_levels(df: pd.DataFrame, min_rr: float = 3.0) -> Dict[str, Any
     sell_tp = round(sell_trigger - (sell_sl - sell_trigger) * min_rr, dec)
 
     return {
-        "resistance": round(res_high, dec),
-        "support": round(sup_low, dec),
-        "buy_above": buy_trigger,
-        "buy_sl": buy_sl,
-        "buy_tp_1_3": buy_tp,
-        "sell_below": sell_trigger,
-        "sell_sl": sell_sl,
-        "sell_tp_1_3": sell_tp,
+        "resistance": round(res_high, dec), "support": round(sup_low, dec),
+        "buy_above": buy_trigger, "buy_sl": buy_sl, "buy_tp_1_3": buy_tp,
+        "sell_below": sell_trigger, "sell_sl": sell_sl, "sell_tp_1_3": sell_tp,
     }
 
 
@@ -332,27 +366,17 @@ def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.Data
             htf_bias = "BEARISH"
     else:
         last = d.iloc[-1]
-        if float(last["ema20"]) > float(last["ema50"]):
-            htf_bias = "BULLISH"
-        elif float(last["ema20"]) < float(last["ema50"]):
-            htf_bias = "BEARISH"
+        htf_bias = "BULLISH" if float(last["ema20"]) > float(last["ema50"]) else "BEARISH"
 
-    checks = [
-        detect_fvg_and_sweep(d),
-        detect_ema_vwap_pullback(d),
-        detect_bos_breakout(d),
-        detect_macd_rsi_momentum(d),
-    ]
-
-    buy_score, sell_score = 0, 0
-    matched_strategies: List[str] = []
+    checks = [detect_fvg_and_sweep(d), detect_ema_vwap_pullback(d), detect_bos_breakout(d), detect_macd_rsi_momentum(d)]
+    buy_score, sell_score, matched = 0, 0, []
     for res in checks:
         if res["signal"] == "BUY":
             buy_score += res["score"]
-            matched_strategies.append(f"{res['name']}: {res['detail']}")
+            matched.append(f"{res['name']}: {res['detail']}")
         elif res["signal"] == "SELL":
             sell_score += res["score"]
-            matched_strategies.append(f"{res['name']}: {res['detail']}")
+            matched.append(f"{res['name']}: {res['detail']}")
 
     if htf_bias == "BULLISH" and buy_score > 0:
         buy_score += 18
@@ -367,16 +391,8 @@ def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.Data
             direction, confidence = "SELL", min(98, sell_score)
 
     return {
-        "df": d,
-        "regime": regime,
-        "htf_bias": htf_bias,
-        "direction": direction,
-        "confidence": confidence,
-        "strategy_breakdown": checks,
-        "matched_strategies": matched_strategies,
-        "watch_levels": compute_watch_levels(d),
+        "df": d, "regime": regime, "htf_bias": htf_bias, "direction": direction, "confidence": confidence,
+        "strategy_breakdown": checks, "matched_strategies": matched, "watch_levels": compute_watch_levels(d),
         "last_price": round(float(d["close"].iloc[-1]), 2 if float(d["close"].iloc[-1]) > 50 else 5),
-        "atr": float(d["atr"].iloc[-1]),
-        "rsi": round(float(d["rsi"].iloc[-1]), 2),
-        "adx": regime["adx"],
+        "atr": float(d["atr"].iloc[-1]), "rsi": round(float(d["rsi"].iloc[-1]), 2), "adx": regime["adx"],
     }
