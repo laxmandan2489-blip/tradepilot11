@@ -101,7 +101,7 @@ def build_telegram_application():
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cfg = load_settings()
         msg = (
-            "🚀 *TradePilot11 v3.2 (आसान हिंदी प्रो एडिशन) चालू है!*\n\n"
+            "🚀 *TradePilot11 v3.3 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
             "• 📊 *Weekly + Daily + 4H + 1H + 15m/5m* पूरा टॉप-डाउन एनालिसिस\n"
             "• ⏰ *सही ट्रेड टाइमिंग (Killzone)* — हर मार्केट का अगला बेस्ट टाइम\n"
             "• 📰 *बड़ी ब्रेकिंग न्यूज़ अलर्ट* — हर 15 मिनट में ऑटो-चेक\n"
@@ -287,3 +287,56 @@ async def breaking_news_auto_pusher(bot_app):
                     await bot_app.bot.send_message(chat_id=chat_id, text=txt.replace("*", "").replace("`", ""), disable_web_page_preview=True, reply_markup=_main_keyboard())
         except Exception as exc:
             logger.error("News radar error: %s", exc)
+
+
+async def auto_opportunity_radar(bot_app):
+    """
+    24/7 Every-15-Minute Silent Opportunity Scanner.
+    - Scans ONLY currently OPEN markets (15m Intraday + 5m Scalp).
+    - Stays 100% silent during sideways/NO TRADE markets.
+    - Instantly pushes a Telegram alert the moment a verified 1:3 BUY/SELL setup forms
+      (with 2-hour per-symbol cooldown and max 4 auto-alerts/day so zero spam).
+    """
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not bot_app or not chat_id or chat_id == "0":
+        return
+    from telegram.constants import ParseMode
+
+    last_alert_ts = {}
+    daily_sent = {}
+
+    await asyncio.sleep(60)  # Let server warm up cleanly
+    while True:
+        try:
+            now_utc = dt.datetime.utcnow()
+            today_key = (now_utc + dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+            sent_count = daily_sent.get(today_key, 0)
+            max_daily = int(load_settings().get("max_trades_per_day", 4))
+
+            if sent_count < max_daily:
+                open_assets = [a for a in load_watchlist() if check_market_session_status(a)["is_open"]]
+                if open_assets:
+                    for tf, tag in (("15m", "Intraday 1:3"), ("5m", "Fast Scalp 1:3")):
+                        if daily_sent.get(today_key, 0) >= max_daily:
+                            break
+                        scan = await asyncio.to_thread(scan_watchlist, open_assets, tf, 1, True)
+                        if scan["tradeable_count"] > 0:
+                            best = scan["top_trades"][0]
+                            key = f"{best['asset']['id']}_{tf}_{best['decision']}"
+                            prev_ts = last_alert_ts.get(key)
+                            if prev_ts and (now_utc - prev_ts).total_seconds() < 7200:
+                                continue
+                            last_alert_ts[key] = now_utc
+                            daily_sent[today_key] = daily_sent.get(today_key, 0) + 1
+                            msg = (
+                                f"🚨 *लाइव 1:3 ट्रेड मौका मिला है! ({tag})*\n"
+                                f"_ऑटो 15-मिनट रडार ने कन्फर्म सेटअप पकड़ा है:_\n\n"
+                                + format_telegram_report(best)
+                            )
+                            try:
+                                await bot_app.bot.send_message(chat_id=chat_id, text=msg, parse_mode=ParseMode.MARKDOWN, reply_markup=_main_keyboard())
+                            except Exception:
+                                await bot_app.bot.send_message(chat_id=chat_id, text=msg.replace("*", "").replace("`", ""), reply_markup=_main_keyboard())
+        except Exception as exc:
+            logger.error("Auto opportunity radar error: %s", exc)
+        await asyncio.sleep(900)  # Scan every 15 minutes

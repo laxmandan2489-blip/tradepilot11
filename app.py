@@ -1,5 +1,5 @@
 """
-TradePilot11 v3.0 - Pro Institutional Server (Telegram-First + Breaking News Auto-Radar + Dashboard)
+TradePilot11 v3.3 - Pro Institutional Server (Telegram-First + Breaking News Auto-Radar + Dashboard)
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from skills_11 import (
 from strategies import check_market_session_status
 from symbol_resolver import add_to_watchlist, load_watchlist, remove_from_watchlist, resolve_symbol
 from telegram_bot import (
+    auto_opportunity_radar,
     breaking_news_auto_pusher,
     build_telegram_application,
     daily_session_scheduler,
@@ -42,11 +43,12 @@ WEB_DIR = Path(__file__).resolve().parent
 bot_app = None
 scheduler_task = None
 news_task = None
+radar_task = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global bot_app, scheduler_task, news_task
+    global bot_app, scheduler_task, news_task, radar_task
     bot_app = build_telegram_application()
     if bot_app is not None:
         try:
@@ -56,11 +58,12 @@ async def lifespan(app: FastAPI):
             await bot_app.updater.start_polling(drop_pending_updates=True)
             scheduler_task = asyncio.create_task(daily_session_scheduler(bot_app))
             news_task = asyncio.create_task(breaking_news_auto_pusher(bot_app))
-            logger.info("TradePilot11 v3.0: Telegram bot + Slash Menu + Session Scheduler + Breaking News Radar started.")
+            radar_task = asyncio.create_task(auto_opportunity_radar(bot_app))
+            logger.info("TradePilot11 v3.3: Telegram bot + Slash Menu + Session Scheduler + Breaking News Radar started.")
         except Exception as exc:
             logger.error("Failed to start Telegram bot: %s", exc)
     yield
-    for t in (scheduler_task, news_task):
+    for t in (scheduler_task, news_task, radar_task):
         if t:
             t.cancel()
     if bot_app is not None:
@@ -72,7 +75,7 @@ async def lifespan(app: FastAPI):
             pass
 
 
-app = FastAPI(title="TradePilot11 v3.0 — Pro Institutional AI Trading Bot", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="TradePilot11 v3.3 — Pro Institutional AI Trading Bot", version="3.0.0", lifespan=lifespan)
 
 
 class AddSymbolRequest(BaseModel):
@@ -104,7 +107,7 @@ async def dashboard():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "TradePilot11 v3.0 Pro", "telegram_active": bot_app is not None}
+    return {"status": "ok", "service": "TradePilot11 v3.3 Pro", "telegram_active": bot_app is not None}
 
 
 @app.get("/api/watchlist")
