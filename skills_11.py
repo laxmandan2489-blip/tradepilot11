@@ -264,6 +264,7 @@ def run_full_11_skill_analysis(
         "watch_levels": strat["watch_levels"], "exit_plan": exit_plan, "timemachine": tm,
         "budget": budget, "news": news, "smart_money": smart_money,
         "risk_gate": {"status": risk_status, "blocks": block_reasons},
+        "_chart_df": df_ind.tail(65),
     }
 
 
@@ -301,6 +302,17 @@ def format_macro_report(asset: Dict[str, Any], macro: Dict[str, Any], last_price
         f"• 3M सबसे ऊपर (High): `{macro['high_90d']}` | बीच का रेट: `{macro['equilibrium_90d']}` | सबसे नीचे (Low): `{macro['low_90d']}`\n\n"
         f"🚨 *क्रैश / रिस्क चेक:* {macro['crash_note']}"
     )
+
+
+
+def generate_demo_trade_bundle():
+    from chart_generator import render_trade_chart_png
+    df_demo = generate_synthetic_candles("uptrend_pullback", 240, 92500.0, seed=42)
+    demo_asset = {"id": "BTCUSDT", "name": "Bitcoin (BTC/USDT) [सैंपल डेमो]", "category": "crypto", "provider": "binance", "yahoo_symbol": "BTC-USD", "binance_symbol": "BTCUSDT", "currency": "USD"}
+    res = run_full_11_skill_analysis(demo_asset, timeframe="15m", allow_network=False, override_df_entry=df_demo, override_df_htf=df_demo, override_df_daily=df_demo, ignore_market_closed=True)
+    png = render_trade_chart_png(res.get("_chart_df"), res)
+    txt = "🧪 *सैंपल 1:3 ट्रेड कार्ड + लाइव ग्राफ (असली सेटअप ऐसा दिखेगा):*\n\n" + format_telegram_report(res)
+    return txt, png
 
 
 def generate_demo_trade_report() -> str:

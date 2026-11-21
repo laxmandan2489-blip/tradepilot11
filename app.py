@@ -1,5 +1,5 @@
 """
-TradePilot11 v3.8 - Pro Institutional Server (Telegram-First + Breaking News Auto-Radar + Dashboard)
+TradePilot11 v4.0 - Pro Institutional Server (Telegram-First + Breaking News Auto-Radar + Dashboard)
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from strategies import check_market_session_status
 from symbol_resolver import add_to_watchlist, load_watchlist, remove_from_watchlist, resolve_symbol
 from telegram_bot import (
     auto_opportunity_radar,
+    price_level_watcher,
     breaking_news_auto_pusher,
     build_telegram_application,
     daily_session_scheduler,
@@ -40,15 +41,24 @@ logger = logging.getLogger("TradePilot11")
 
 WEB_DIR = Path(__file__).resolve().parent
 
+def _clean_json(obj):
+    if isinstance(obj, dict):
+        return {k: _clean_json(v) for k, v in obj.items() if k != "_chart_df"}
+    if isinstance(obj, list):
+        return [_clean_json(x) for x in obj]
+    return obj
+
+
 bot_app = None
 scheduler_task = None
 news_task = None
 radar_task = None
+level_task = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global bot_app, scheduler_task, news_task, radar_task
+    global bot_app, scheduler_task, news_task, radar_task, level_task
     bot_app = build_telegram_application()
     if bot_app is not None:
         try:
@@ -59,11 +69,12 @@ async def lifespan(app: FastAPI):
             scheduler_task = asyncio.create_task(daily_session_scheduler(bot_app))
             news_task = asyncio.create_task(breaking_news_auto_pusher(bot_app))
             radar_task = asyncio.create_task(auto_opportunity_radar(bot_app))
-            logger.info("TradePilot11 v3.8: Telegram bot + Slash Menu + Session Scheduler + Breaking News Radar started.")
+            level_task = asyncio.create_task(price_level_watcher(bot_app))
+            logger.info("TradePilot11 v4.0: Telegram bot + Slash Menu + Session Scheduler + Breaking News Radar started.")
         except Exception as exc:
             logger.error("Failed to start Telegram bot: %s", exc)
     yield
-    for t in (scheduler_task, news_task, radar_task):
+    for t in (scheduler_task, news_task, radar_task, level_task):
         if t:
             t.cancel()
     if bot_app is not None:
@@ -75,7 +86,7 @@ async def lifespan(app: FastAPI):
             pass
 
 
-app = FastAPI(title="TradePilot11 v3.8 — Pro Institutional AI Trading Bot", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="TradePilot11 v4.0 — Pro Institutional AI Trading Bot", version="3.0.0", lifespan=lifespan)
 
 
 class AddSymbolRequest(BaseModel):
@@ -107,7 +118,7 @@ async def dashboard():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "TradePilot11 v3.8 Pro", "telegram_active": bot_app is not None}
+    return {"status": "ok", "service": "TradePilot11 v4.0 Pro", "telegram_active": bot_app is not None}
 
 
 @app.get("/api/watchlist")
@@ -124,7 +135,7 @@ async def api_add_symbol(req: AddSymbolRequest):
     if not res["ok"]:
         raise HTTPException(status_code=400, detail=res["error"])
     analysis = await asyncio.to_thread(run_full_11_skill_analysis, res["asset"], req.timeframe)
-    return {"added": not res["already_exists"], "asset": res["asset"], "analysis": analysis}
+    return {"added": not res["already_exists"], "asset": res["asset"], "analysis": _clean_json(analysis)}
 
 
 @app.delete("/api/remove/{symbol_id}")
@@ -136,7 +147,7 @@ async def api_remove_symbol(symbol_id: str):
 
 @app.get("/api/scan")
 async def api_scan(timeframe: str = Query(default="15m", pattern="^(5m|15m|1h|4h)$"), top_n: int = Query(default=3, ge=1, le=10)):
-    return await asyncio.to_thread(scan_watchlist, load_watchlist(), timeframe, top_n, True)
+    return _clean_json(await asyncio.to_thread(scan_watchlist, load_watchlist(), timeframe, top_n, True))
 
 
 @app.get("/api/analyze/{query}")
@@ -144,7 +155,7 @@ async def api_analyze_single(query: str, timeframe: str = Query(default="15m", p
     asset = resolve_symbol(query)
     if not asset:
         raise HTTPException(status_code=404, detail=f"Symbol '{query}' not found.")
-    return await asyncio.to_thread(run_full_11_skill_analysis, asset, timeframe)
+    return _clean_json(await asyncio.to_thread(run_full_11_skill_analysis, asset, timeframe))
 
 
 @app.get("/api/settings")

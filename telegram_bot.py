@@ -13,12 +13,17 @@ import datetime as dt
 import logging
 import os
 
+import io
+import json
+from pathlib import Path
+from chart_generator import render_trade_chart_png
 from market_data import fetch_candles
 from news_radar import format_news_telegram, scan_high_impact_news
 from skills_11 import (
     format_macro_report,
     format_scan_summary_no_trade,
     format_telegram_report,
+    generate_demo_trade_bundle,
     generate_demo_trade_report,
     load_settings,
     run_full_11_skill_analysis,
@@ -39,6 +44,36 @@ SESSION_TIMES_IST = [
     (21, 0, "⚡ Night Crypto Scalping Session (5m)", "5m"),
 ]
 
+
+
+
+WATCH_LEVELS_FILE = Path(__file__).resolve().parent / "active_watch_levels.json"
+
+
+def _save_watch_level(res: dict):
+    """Save BUY Above / SELL Below breakout trigger levels for 3-minute live watcher."""
+    if not res.get("ok") or not res.get("watch_levels"):
+        return
+    try:
+        data = json.loads(WATCH_LEVELS_FILE.read_text(encoding="utf-8")) if WATCH_LEVELS_FILE.exists() else {}
+    except Exception:
+        data = {}
+    wl = res["watch_levels"]
+    data[res["asset"]["id"]] = {
+        "asset": res["asset"],
+        "timeframe": res["timeframe"],
+        "buy_above": wl["buy_above"],
+        "buy_sl": wl["buy_sl"],
+        "buy_tp": wl["buy_tp_1_3"],
+        "sell_below": wl["sell_below"],
+        "sell_sl": wl["sell_sl"],
+        "sell_tp": wl["sell_tp_1_3"],
+        "updated_utc": dt.datetime.utcnow().isoformat(),
+    }
+    try:
+        WATCH_LEVELS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
 
 
 async def _send_and_pin(bot, chat_id, text: str, reply_markup=None, pin: bool = True):
@@ -134,7 +169,7 @@ def build_telegram_application():
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cfg = load_settings()
         msg = (
-            "🚀 *TradePilot11 v3.8 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
+            "🚀 *TradePilot11 v4.0 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
             "• 📊 *Weekly + Daily + 4H + 1H + 15m/5m* पूरा टॉप-डाउन एनालिसिस\n"
             "• ⏰ *सही ट्रेड टाइमिंग (Killzone)* — हर मार्केट का अगला बेस्ट टाइम\n"
             "• 📰 *बड़ी ब्रेकिंग न्यूज़ अलर्ट* — हर 15 मिनट में ऑटो-चेक\n"
@@ -183,9 +218,19 @@ def build_telegram_application():
         try:
             scan = await asyncio.wait_for(asyncio.to_thread(scan_watchlist, load_watchlist(), timeframe, top_n, True), timeout=45.0)
             if scan["tradeable_count"] == 0:
+                # Save breakout watch levels for open markets so 3-min watcher alerts automatically on breakout!
+                open_res = next((r for r in scan["all_results"] if r.get("ok") and r.get("session", {}).get("is_open")), None)
+                if open_res:
+                    _save_watch_level(open_res)
+                    png = await asyncio.to_thread(render_trade_chart_png, open_res.get("_chart_df"), open_res)
+                    if png:
+                        await target_msg.reply_photo(photo=io.BytesIO(png), caption=f"📊 {open_res['asset']['name']} ({timeframe}) लाइव ग्राफ + ब्रेकआउट लेवल्स")
                 await send_reply(target_msg, format_scan_summary_no_trade(scan))
                 return
             for idx, setup in enumerate(scan["top_trades"], 1):
+                png = await asyncio.to_thread(render_trade_chart_png, setup.get("_chart_df"), setup)
+                if png:
+                    await target_msg.reply_photo(photo=io.BytesIO(png), caption=f"📊 {setup['asset']['name']} ({timeframe}) — {setup['decision']} 1:3 चार्ट प्रूफ")
                 await send_reply(target_msg, f"🏆 *सेटअप #{idx}*\n" + format_telegram_report(setup), pin=True)
         except asyncio.TimeoutError:
             await send_reply(target_msg, "⏱️ डेटा सर्वर धीमा था (45s timeout)। कृपया दोबारा ट्राई करें।")
@@ -210,7 +255,11 @@ def build_telegram_application():
     async def cmd_trade(u: Update, c: ContextTypes.DEFAULT_TYPE): await _run_scan(u.message, "15m", 1, "बेस्ट 1:3 ट्रेड स्कैन")
     async def cmd_scalp(u: Update, c: ContextTypes.DEFAULT_TYPE): await _run_scan(u.message, "5m", 2, "5-मिनट फास्ट स्कैल्पिंग स्कैन")
     async def cmd_daily(u: Update, c: ContextTypes.DEFAULT_TYPE): await _run_scan(u.message, "15m", 3, "दिन के टॉप 3 टेस्टेड 1:3 सेटअप")
-    async def cmd_demo(u: Update, c: ContextTypes.DEFAULT_TYPE): await send_reply(u.message, await asyncio.to_thread(generate_demo_trade_report))
+    async def cmd_demo(u: Update, c: ContextTypes.DEFAULT_TYPE):
+        txt, png = await asyncio.to_thread(generate_demo_trade_bundle)
+        if png:
+            await u.message.reply_photo(photo=io.BytesIO(png), caption="🧪 सैंपल 1:3 ट्रेड ग्राफ प्रूफ (EMA20/EMA50/VWAP + Entry/SL/Target)")
+        await send_reply(u.message, txt)
 
     async def cmd_add(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = " ".join(context.args).strip()
@@ -242,7 +291,11 @@ def build_telegram_application():
         elif q.data == "act_macro": await _run_macro(q.message)
         elif q.data == "act_news": await _run_news(q.message)
         elif q.data == "act_live": await _run_live_prices(q.message)
-        elif q.data == "act_demo": await send_reply(q.message, await asyncio.to_thread(generate_demo_trade_report))
+        elif q.data == "act_demo":
+            txt, png = await asyncio.to_thread(generate_demo_trade_bundle)
+            if png:
+                await q.message.reply_photo(photo=io.BytesIO(png), caption="🧪 सैंपल 1:3 ट्रेड ग्राफ प्रूफ")
+            await send_reply(q.message, txt)
 
     async def handle_plain_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         txt = (update.message.text or "").strip().lower()
@@ -364,3 +417,59 @@ async def auto_opportunity_radar(bot_app):
         except Exception as exc:
             logger.error("Auto opportunity radar error: %s", exc)
         await asyncio.sleep(900)  # Scan every 15 minutes
+
+
+async def price_level_watcher(bot_app):
+    """Checks saved BUY Above / SELL Below watch levels every 3 minutes and auto-pins instant breakout alert + live chart photo!"""
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not bot_app or not chat_id or chat_id == "0":
+        return
+
+    fired = set()
+    await asyncio.sleep(90)
+    while True:
+        try:
+            if WATCH_LEVELS_FILE.exists():
+                data = json.loads(WATCH_LEVELS_FILE.read_text(encoding="utf-8"))
+                for sym_id, item in list(data.items()):
+                    asset = item["asset"]
+                    if not check_market_session_status(asset)["is_open"]:
+                        continue
+                    tf = item.get("timeframe", "15m")
+                    df, _ = await asyncio.to_thread(fetch_candles, asset, tf)
+                    if df is None or len(df) < 20:
+                        continue
+                    price = float(df["close"].iloc[-1])
+                    buy_key = f"{sym_id}_BUY_{item['buy_above']}"
+                    sell_key = f"{sym_id}_SELL_{item['sell_below']}"
+
+                    if price >= float(item["buy_above"]) and buy_key not in fired:
+                        fired.add(buy_key)
+                        analysis = await asyncio.to_thread(run_full_11_skill_analysis, asset, tf)
+                        png = await asyncio.to_thread(render_trade_chart_png, analysis.get("_chart_df"), analysis)
+                        if png:
+                            await bot_app.bot.send_photo(chat_id=chat_id, photo=io.BytesIO(png), caption=f"🚨 {asset['name']} BUY BREAKOUT LIVE CHART!")
+                        msg = (
+                            f"🚨 *लाइव ब्रेकआउट अलर्ट — {asset['name']} ({tf})*\n"
+                            f"🟢 प्राइस `{price}` ने आपके BUY लेवल `{item['buy_above']}` के *ऊपर* ब्रेक कर दिया है!\n"
+                            f"🛑 *स्टॉप लॉस:* `{item['buy_sl']}` | 🎯 *टारगेट (1:3):* `{item['buy_tp']}`\n"
+                            f"_अभी डेमो/पेपर ट्रेड चेक करने का सही समय है!_"
+                        )
+                        await _send_and_pin(bot_app.bot, chat_id, msg, reply_markup=_main_keyboard(), pin=True)
+
+                    elif price <= float(item["sell_below"]) and sell_key not in fired:
+                        fired.add(sell_key)
+                        analysis = await asyncio.to_thread(run_full_11_skill_analysis, asset, tf)
+                        png = await asyncio.to_thread(render_trade_chart_png, analysis.get("_chart_df"), analysis)
+                        if png:
+                            await bot_app.bot.send_photo(chat_id=chat_id, photo=io.BytesIO(png), caption=f"🚨 {asset['name']} SELL BREAKOUT LIVE CHART!")
+                        msg = (
+                            f"🚨 *लाइव ब्रेकआउट अलर्ट — {asset['name']} ({tf})*\n"
+                            f"🔴 प्राइस `{price}` आपके SELL लेवल `{item['sell_below']}` के *नीचे* टूट गया है!\n"
+                            f"🛑 *स्टॉप लॉस:* `{item['sell_sl']}` | 🎯 *टारगेट (1:3):* `{item['sell_tp']}`\n"
+                            f"_अभी डेमो/पेपर ट्रेड चेक करने का सही समय है!_"
+                        )
+                        await _send_and_pin(bot_app.bot, chat_id, msg, reply_markup=_main_keyboard(), pin=True)
+        except Exception as exc:
+            logger.error("Price level watcher error: %s", exc)
+        await asyncio.sleep(180)  # Every 3 minutes
