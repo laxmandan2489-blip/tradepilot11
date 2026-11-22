@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
+from strategy_brain import get_strategy_weight
 
 NSE_HOLIDAYS = {
     "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03",
@@ -354,6 +355,37 @@ def detect_macd_rsi_momentum(df: pd.DataFrame) -> Dict[str, Any]:
     return {"name": "MACD + RSI मोमेंटम", "signal": "NONE", "score": 0, "detail": f"मोमेंटम धीमा/न्यूट्रल है (RSI {rsi:.0f})"}
 
 
+
+
+def detect_supertrend_atr(df: pd.DataFrame) -> Dict[str, Any]:
+    """Strategy 5: Supertrend + ATR Trend Rider (proven trend continuation on India/Crypto/Gold)."""
+    last, prev = df.iloc[-1], df.iloc[-2]
+    hl2 = (df["high"] + df["low"]) / 2.0
+    upper_band = hl2 + 2.2 * df["atr"]
+    lower_band = hl2 - 2.2 * df["atr"]
+    close = float(last["close"])
+    if close > float(lower_band.iloc[-2]) and close > float(last["ema20"]) and float(last["adx"]) >= 22:
+        return {"name": "Supertrend + ATR ट्रेंड राइडर", "signal": "BUY", "score": 20, "detail": f"Supertrend बुलिश सपोर्ट के ऊपर (ADX {float(last['adx']):.0f})"}
+    if close < float(upper_band.iloc[-2]) and close < float(last["ema20"]) and float(last["adx"]) >= 22:
+        return {"name": "Supertrend + ATR ट्रेंड राइडर", "signal": "SELL", "score": 20, "detail": f"Supertrend बेयरिश रेजिस्टेंस के नीचे (ADX {float(last['adx']):.0f})"}
+    return {"name": "Supertrend + ATR ट्रेंड राइडर", "signal": "NONE", "score": 0, "detail": "साफ Supertrend ट्रेंड नहीं"}
+
+
+def detect_bb_squeeze_breakout(df: pd.DataFrame) -> Dict[str, Any]:
+    """Strategy 6: Bollinger Band Squeeze Expansion Breakout (catches fresh moves right after sideways!)."""
+    if len(df) < 30:
+        return {"name": "Bollinger Squeeze ब्रेकआउट", "signal": "NONE", "score": 0, "detail": "डेटा कम है"}
+    prev_width = float(df["bb_width_pct"].iloc[-6:-1].mean())
+    curr_width = float(df["bb_width_pct"].iloc[-1])
+    last = df.iloc[-1]
+    if prev_width < 1.2 and curr_width > prev_width * 1.12:
+        if float(last["close"]) > float(last["bb_upper"]):
+            return {"name": "Bollinger Squeeze ब्रेकआउट", "signal": "BUY", "score": 22, "detail": "Squeeze के बाद ऊपर की ओर फ्रेश ब्रेकआउट"}
+        if float(last["close"]) < float(last["bb_lower"]):
+            return {"name": "Bollinger Squeeze ब्रेकआउट", "signal": "SELL", "score": 22, "detail": "Squeeze के बाद नीचे की ओर फ्रेश ब्रेकआउट"}
+    return {"name": "Bollinger Squeeze ब्रेकआउट", "signal": "NONE", "score": 0, "detail": "कोई फ्रेश Squeeze ब्रेकआउट नहीं"}
+
+
 def compute_watch_levels(df: pd.DataFrame, min_rr: float = 3.0) -> Dict[str, Any]:
     last = df.iloc[-1]
     close = float(last["close"])
@@ -393,15 +425,21 @@ def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.Data
         last = d.iloc[-1]
         htf_bias = "BULLISH" if float(last["ema20"]) > float(last["ema50"]) else "BEARISH"
 
-    checks = [detect_fvg_and_sweep(d), detect_ema_vwap_pullback(d), detect_bos_breakout(d), detect_macd_rsi_momentum(d)]
+    checks = [detect_fvg_and_sweep(d), detect_ema_vwap_pullback(d), detect_bos_breakout(d), detect_macd_rsi_momentum(d), detect_supertrend_atr(d), detect_bb_squeeze_breakout(d)]
     buy_score, sell_score, matched = 0, 0, []
     for res in checks:
+        w = get_strategy_weight(res["name"])
+        res["weight"] = w
+        if w <= 0.0:
+            res["detail"] = "[AUTO-MUTED: पिछला रिकॉर्ड कमजोर]"
+            continue
+        adj_score = int(round(res["score"] * w))
         if res["signal"] == "BUY":
-            buy_score += res["score"]
-            matched.append(f"{res['name']}: {res['detail']}")
+            buy_score += adj_score
+            matched.append(res["name"])
         elif res["signal"] == "SELL":
-            sell_score += res["score"]
-            matched.append(f"{res['name']}: {res['detail']}")
+            sell_score += adj_score
+            matched.append(res["name"])
 
     if htf_bias == "BULLISH" and buy_score > 0:
         buy_score += 18

@@ -19,6 +19,9 @@ from pathlib import Path
 from chart_generator import render_trade_chart_png
 from market_data import fetch_candles
 from news_radar import format_news_telegram, scan_high_impact_news
+from auto_updater import push_zip_to_github
+from strategy_brain import format_strategy_leaderboard
+from trade_tracker import evaluate_trade_against_price, format_accuracy_report, format_outcome_notification, load_tracked_trades, record_trade_signal, save_tracked_trades
 from skills_11 import (
     format_macro_report,
     format_scan_summary_no_trade,
@@ -118,7 +121,7 @@ def _main_keyboard():
             ],
             [
                 InlineKeyboardButton("📡 लाइव रेट चेक", callback_data="act_live"),
-                InlineKeyboardButton("🧪 सैंपल 1:3 कार्ड", callback_data="act_demo"),
+                InlineKeyboardButton("📊 एक्यूरेसी रिपोर्ट", callback_data="act_report"),
             ],
         ]
     )
@@ -128,6 +131,8 @@ async def register_bot_commands(bot_app):
     from telegram import BotCommand
 
     commands = [
+        BotCommand("report", "ट्रेड Win/Loss रिपोर्ट (Chart vs News अलग-अलग)"),
+        BotCommand("strategies", "हर स्ट्रेटेजी का लाइव Win % और Auto-Mute स्टेटस"),
         BotCommand("trade", "बेस्ट 1:3 ट्रेड + सभी चार्ट्स (W/D/4H/1H) + टाइमिंग"),
         BotCommand("scalp", "5-मिनट फास्ट स्कैल्पिंग स्कैन"),
         BotCommand("news", "सिर्फ़ बड़ी Bullish/Bearish ब्रेकिंग न्यूज़"),
@@ -169,7 +174,7 @@ def build_telegram_application():
     async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cfg = load_settings()
         msg = (
-            "🚀 *TradePilot11 v4.2 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
+            "🚀 *TradePilot11 v4.5 (24/7 ऑटो-रडार हिंदी प्रो एडिशन) चालू है!*\n\n"
             "• 📊 *Weekly + Daily + 4H + 1H + 15m/5m* पूरा टॉप-डाउन एनालिसिस\n"
             "• ⏰ *सही ट्रेड टाइमिंग (Killzone)* — हर मार्केट का अगला बेस्ट टाइम\n"
             "• 📰 *बड़ी ब्रेकिंग न्यूज़ अलर्ट* — हर 15 मिनट में ऑटो-चेक\n"
@@ -231,6 +236,8 @@ def build_telegram_application():
                 png = await asyncio.to_thread(render_trade_chart_png, setup.get("_chart_df"), setup)
                 if png:
                     await target_msg.reply_photo(photo=io.BytesIO(png), caption=f"📊 {setup['asset']['name']} ({timeframe}) — {setup['decision']} 1:3 चार्ट प्रूफ")
+                ep = setup["exit_plan"]
+                record_trade_signal("CHART_SIGNAL", setup["asset"], timeframe, setup["decision"], ep["entry"], ep["stop_loss"], ep["tp_partial"], ep["take_profit"], ep.get("tp_runner"), strategies=setup.get("matched_strategies", []))
                 await send_reply(target_msg, f"🏆 *सेटअप #{idx}*\n" + format_telegram_report(setup), pin=True)
         except asyncio.TimeoutError:
             await send_reply(target_msg, "⏱️ डेटा सर्वर धीमा था (45s timeout)। कृपया दोबारा ट्राई करें।")
@@ -249,6 +256,8 @@ def build_telegram_application():
         except ValueError:
             await send_reply(update.message, "सही नंबर लिखें, जैसे: `/budget 500`")
 
+    async def cmd_report(u: Update, c: ContextTypes.DEFAULT_TYPE): await send_reply(u.message, format_accuracy_report())
+    async def cmd_strategies(u: Update, c: ContextTypes.DEFAULT_TYPE): await send_reply(u.message, format_strategy_leaderboard())
     async def cmd_live(u: Update, c: ContextTypes.DEFAULT_TYPE): await _run_live_prices(u.message)
     async def cmd_news(u: Update, c: ContextTypes.DEFAULT_TYPE): await _run_news(u.message)
     async def cmd_macro(u: Update, c: ContextTypes.DEFAULT_TYPE): await _run_macro(u.message, " ".join(c.args).strip())
@@ -291,11 +300,39 @@ def build_telegram_application():
         elif q.data == "act_macro": await _run_macro(q.message)
         elif q.data == "act_news": await _run_news(q.message)
         elif q.data == "act_live": await _run_live_prices(q.message)
+        elif q.data == "act_report": await send_reply(q.message, format_accuracy_report())
         elif q.data == "act_demo":
             txt, png = await asyncio.to_thread(generate_demo_trade_bundle)
             if png:
                 await q.message.reply_photo(photo=io.BytesIO(png), caption="🧪 सैंपल 1:3 ट्रेड ग्राफ प्रूफ")
             await send_reply(q.message, txt)
+
+
+    async def handle_zip_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        owner_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+        if owner_id and owner_id != "0" and str(update.effective_chat.id) != owner_id:
+            await update.message.reply_text("🚫 Unauthorized: Sirf bot owner hi update ZIP bhej sakta hai.")
+            return
+        doc = update.message.document
+        if not doc or not (doc.file_name or "").lower().endswith(".zip"):
+            return
+        await update.message.reply_text(f"📦 `{doc.file_name}` mil gayi! Auto-update GitHub + Render par push ho raha hai...", parse_mode=ParseMode.MARKDOWN)
+        try:
+            tg_file = await doc.get_file()
+            zip_bytes = bytes(await tg_file.download_as_bytearray())
+            res = await asyncio.to_thread(push_zip_to_github, zip_bytes, f"Telegram Auto-Update: {doc.file_name}")
+            if not res["ok"]:
+                await send_reply(update.message, f"❌ *Auto-Update Failed:*\n{res['error']}")
+                return
+            flist = ", ".join(res["files_updated"][:8])
+            await send_reply(
+                update.message,
+                f"✅ *Update Push Ho Gaya!* (`{res['commit_sha']}`)\n"
+                f"📁 Updated Files ({len(res['files_updated'])}): `{flist}`\n\n"
+                f"⏳ Render ab 2 minute me automatically restart hokar naya version chala dega — *LIVE hote hi main aapko khud message bhej dunga!*",
+            )
+        except Exception as exc:
+            await send_reply(update.message, f"❌ ZIP update error: {exc}")
 
     async def handle_plain_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         txt = (update.message.text or "").strip().lower()
@@ -304,6 +341,7 @@ def build_telegram_application():
         elif txt in {"news", "khabar"}: await cmd_news(update, context)
         elif txt in {"macro", "3m"}: await cmd_macro(update, context)
         elif txt in {"live", "price", "rate"}: await cmd_live(update, context)
+        elif txt in {"report", "accuracy", "result", "history"}: await cmd_report(update, context)
         elif txt in {"demo", "sample"}: await cmd_demo(update, context)
         elif txt.startswith("add "):
             context.args = txt[4:].strip().split()
@@ -316,10 +354,11 @@ def build_telegram_application():
         ("start", cmd_start), ("help", cmd_start), ("live", cmd_live), ("news", cmd_news),
         ("macro", cmd_macro), ("trade", cmd_trade), ("scalp", cmd_scalp), ("daily", cmd_daily),
         ("demo", cmd_demo), ("add", cmd_add), ("remove", cmd_remove), ("watchlist", cmd_watchlist),
-        ("budget", cmd_budget),
+        ("budget", cmd_budget), ("report", cmd_report), ("strategies", cmd_strategies),
     ]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(handle_buttons))
+    app.add_handler(MessageHandler(filters.Document.FileExtension('zip'), handle_zip_update))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_plain_text))
     return app
 
@@ -408,6 +447,8 @@ async def auto_opportunity_radar(bot_app):
                                 continue
                             last_alert_ts[key] = now_utc
                             daily_sent[today_key] = daily_sent.get(today_key, 0) + 1
+                            ep_b = best["exit_plan"]
+                            record_trade_signal("CHART_SIGNAL", best["asset"], tf, best["decision"], ep_b["entry"], ep_b["stop_loss"], ep_b["tp_partial"], ep_b["take_profit"], ep_b.get("tp_runner"), strategies=best.get("matched_strategies", []))
                             msg = (
                                 f"🚨 *लाइव 1:3 ट्रेड मौका मिला है! ({tag})*\n"
                                 f"_ऑटो 15-मिनट रडार ने कन्फर्म सेटअप पकड़ा है:_\n\n"
@@ -449,6 +490,7 @@ async def price_level_watcher(bot_app):
                         png = await asyncio.to_thread(render_trade_chart_png, analysis.get("_chart_df"), analysis)
                         if png:
                             await bot_app.bot.send_photo(chat_id=chat_id, photo=io.BytesIO(png), caption=f"🚨 {asset['name']} BUY BREAKOUT LIVE CHART!")
+                        record_trade_signal("BREAKOUT_SIGNAL", asset, tf, "BUY", price, item["buy_sl"], round(price + (price - item["buy_sl"]) * 2.0, 4), item["buy_tp"])
                         msg = (
                             f"🚨 *लाइव ब्रेकआउट अलर्ट — {asset['name']} ({tf})*\n"
                             f"🟢 प्राइस `{price}` ने आपके BUY लेवल `{item['buy_above']}` के *ऊपर* ब्रेक कर दिया है!\n"
@@ -463,6 +505,7 @@ async def price_level_watcher(bot_app):
                         png = await asyncio.to_thread(render_trade_chart_png, analysis.get("_chart_df"), analysis)
                         if png:
                             await bot_app.bot.send_photo(chat_id=chat_id, photo=io.BytesIO(png), caption=f"🚨 {asset['name']} SELL BREAKOUT LIVE CHART!")
+                        record_trade_signal("BREAKOUT_SIGNAL", asset, tf, "SELL", price, item["sell_sl"], round(price - (item["sell_sl"] - price) * 2.0, 4), item["sell_tp"])
                         msg = (
                             f"🚨 *लाइव ब्रेकआउट अलर्ट — {asset['name']} ({tf})*\n"
                             f"🔴 प्राइस `{price}` आपके SELL लेवल `{item['sell_below']}` के *नीचे* टूट गया है!\n"
@@ -473,3 +516,52 @@ async def price_level_watcher(bot_app):
         except Exception as exc:
             logger.error("Price level watcher error: %s", exc)
         await asyncio.sleep(180)  # Every 3 minutes
+
+
+async def trade_outcome_tracker(bot_app):
+    """Checks all OPEN / TP1_HIT tracked trades every 5 minutes and notifies Telegram automatically on WIN (TP1/TP2) or LOSS (SL)."""
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not bot_app or not chat_id or chat_id == "0":
+        return
+
+    await asyncio.sleep(120)
+    while True:
+        try:
+            trades = load_tracked_trades()
+            changed = False
+            for t in trades:
+                if t.get("status") not in ("OPEN", "TP1_HIT"):
+                    continue
+                asset = t.get("asset")
+                if not asset or not check_market_session_status(asset)["is_open"]:
+                    continue
+                df, _ = await asyncio.to_thread(fetch_candles, asset, t.get("timeframe", "15m"))
+                if df is None or len(df) == 0:
+                    continue
+                live_p = float(df["close"].iloc[-1])
+                ev = evaluate_trade_against_price(t, live_p)
+                if ev:
+                    changed = True
+                    msg = format_outcome_notification(ev)
+                    await _send_and_pin(bot_app.bot, chat_id, msg, reply_markup=_main_keyboard(), pin=(ev["event"] in ("WIN_TP2", "LOSS_SL")))
+            if changed:
+                save_tracked_trades(trades)
+        except Exception as exc:
+            logger.error("Trade outcome tracker error: %s", exc)
+        await asyncio.sleep(300)  # Check every 5 minutes
+
+
+async def notify_startup_live(bot_app, version: str = "v4.5"):
+    """Send automatic confirmation to owner whenever Render finishes deploying an update."""
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not bot_app or not chat_id or chat_id == "0":
+        return
+    try:
+        await bot_app.bot.send_message(
+            chat_id=chat_id,
+            text=f"🎉 *Update Complete — TradePilot11 {version} ab LIVE hai!*\nAb koi bhi naya update aaye toh bas ZIP seedha mujhe yahin Telegram me bhej dena!",
+            parse_mode="Markdown",
+            reply_markup=_main_keyboard(),
+        )
+    except Exception as exc:
+        logger.warning("Startup notify skipped: %s", exc)

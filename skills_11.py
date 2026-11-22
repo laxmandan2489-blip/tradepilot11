@@ -260,7 +260,7 @@ def run_full_11_skill_analysis(
         "source": source, "timeframe": timeframe, "decision": final_decision,
         "confidence": strat["confidence"], "htf_bias": strat["htf_bias"], "mtf": mtf,
         "last_price": strat["last_price"], "rsi": strat["rsi"], "adx": strat["adx"],
-        "regime": strat["regime"], "macro_3m": macro_3m, "strategy_breakdown": strat["strategy_breakdown"],
+        "regime": strat["regime"], "macro_3m": macro_3m, "strategy_breakdown": strat["strategy_breakdown"], "matched_strategies": strat["matched_strategies"],
         "watch_levels": strat["watch_levels"], "exit_plan": exit_plan, "timemachine": tm,
         "budget": budget, "news": news, "smart_money": smart_money,
         "risk_gate": {"status": risk_status, "blocks": block_reasons},

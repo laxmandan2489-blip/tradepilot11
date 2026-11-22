@@ -1,5 +1,5 @@
 """
-TradePilot11 v4.2 - Pro Institutional Server (Telegram-First + Breaking News Auto-Radar + Dashboard)
+TradePilot11 v4.5 - Pro Institutional Server (Telegram-First + Breaking News Auto-Radar + Dashboard)
 """
 
 from __future__ import annotations
@@ -29,6 +29,8 @@ from symbol_resolver import add_to_watchlist, load_watchlist, remove_from_watchl
 from telegram_bot import (
     auto_opportunity_radar,
     price_level_watcher,
+    notify_startup_live,
+    trade_outcome_tracker,
     breaking_news_auto_pusher,
     build_telegram_application,
     daily_session_scheduler,
@@ -54,11 +56,12 @@ scheduler_task = None
 news_task = None
 radar_task = None
 level_task = None
+outcome_task = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global bot_app, scheduler_task, news_task, radar_task, level_task
+    global bot_app, scheduler_task, news_task, radar_task, level_task, outcome_task
     bot_app = build_telegram_application()
     if bot_app is not None:
         try:
@@ -70,11 +73,13 @@ async def lifespan(app: FastAPI):
             news_task = asyncio.create_task(breaking_news_auto_pusher(bot_app))
             radar_task = asyncio.create_task(auto_opportunity_radar(bot_app))
             level_task = asyncio.create_task(price_level_watcher(bot_app))
-            logger.info("TradePilot11 v4.2: Telegram bot + Slash Menu + Session Scheduler + Breaking News Radar started.")
+            outcome_task = asyncio.create_task(trade_outcome_tracker(bot_app))
+            asyncio.create_task(notify_startup_live(bot_app, "v4.5"))
+            logger.info("TradePilot11 v4.5: Telegram bot + Slash Menu + Session Scheduler + Breaking News Radar started.")
         except Exception as exc:
             logger.error("Failed to start Telegram bot: %s", exc)
     yield
-    for t in (scheduler_task, news_task, radar_task, level_task):
+    for t in (scheduler_task, news_task, radar_task, level_task, outcome_task):
         if t:
             t.cancel()
     if bot_app is not None:
@@ -86,7 +91,7 @@ async def lifespan(app: FastAPI):
             pass
 
 
-app = FastAPI(title="TradePilot11 v4.2 — Pro Institutional AI Trading Bot", version="3.0.0", lifespan=lifespan)
+app = FastAPI(title="TradePilot11 v4.5 — Pro Institutional AI Trading Bot", version="3.0.0", lifespan=lifespan)
 
 
 class AddSymbolRequest(BaseModel):
@@ -118,7 +123,7 @@ async def dashboard():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "TradePilot11 v4.2 Pro", "telegram_active": bot_app is not None}
+    return {"status": "ok", "service": "TradePilot11 v4.5 Pro", "telegram_active": bot_app is not None}
 
 
 @app.get("/api/watchlist")
