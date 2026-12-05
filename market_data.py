@@ -1,5 +1,5 @@
 """
-TradePilot11 v2.1 - Cloud-Safe Multi-Source Live Market Data Fetcher
+TradePilot11 v5.0 (fetch_history added for Strategy Lab) / v2.1 - Cloud-Safe Multi-Source Live Market Data Fetcher
 Fixes Render US-server geo-blocks and Yahoo Finance bot-header blocks:
 - Crypto (BTCUSDT, ETHUSDT, SOLUSDT, etc.):
     1. Binance Vision Public Data Mirror (data-api.binance.vision — NO US geo-block!)
@@ -46,7 +46,7 @@ def fetch_binance_vision_klines(symbol: str, interval: str = "15m", limit: int =
         try:
             resp = requests.get(
                 base_url,
-                params={"symbol": symbol.upper(), "interval": b_int, "limit": min(limit, 500)},
+                params={"symbol": symbol.upper(), "interval": b_int, "limit": min(limit, 1000)},
                 headers=BROWSER_HEADERS,
                 timeout=6,
             )
@@ -249,6 +249,37 @@ def fetch_candles(asset: Dict[str, Any], interval: str = "15m") -> Tuple[Optiona
             return df, "Gold Spot Proxy LIVE (PAXG/USDT)"
 
     return None, f"Unavailable ({y_sym})"
+
+
+HISTORY_YAHOO = {"5m": ("5m", "1mo"), "15m": ("15m", "60d"), "1h": ("60m", "6mo")}
+
+
+def fetch_history(asset: Dict[str, Any], interval: str = "15m") -> Tuple[Optional[pd.DataFrame], str]:
+    """Longer history for the Strategy Lab backtests (~1 month of 5m / ~2 months of 15m)."""
+    cat = (asset.get("category") or "").lower()
+    asset_id = (asset.get("id") or "").upper()
+    b_sym = asset.get("binance_symbol")
+    y_sym = asset.get("yahoo_symbol") or asset_id
+    if cat == "crypto" or b_sym:
+        df = fetch_binance_vision_klines(b_sym or asset_id, interval=interval, limit=1000)
+        if df is not None:
+            return df, f"Binance ({b_sym or asset_id})"
+    y_int, y_period = HISTORY_YAHOO.get(interval, ("15m", "60d"))
+    try:
+        import yfinance as yf
+
+        hist = yf.Ticker(y_sym).history(period=y_period, interval=y_int, auto_adjust=False)
+        if hist is not None and len(hist) >= 250:
+            df = pd.DataFrame(
+                {"open": hist["Open"].astype(float), "high": hist["High"].astype(float), "low": hist["Low"].astype(float),
+                 "close": hist["Close"].astype(float), "volume": hist["Volume"].fillna(0.0).astype(float)},
+                index=pd.to_datetime(hist.index, utc=True),
+            ).dropna(subset=["open", "high", "low", "close"])
+            return df, f"Yahoo ({y_sym})"
+    except Exception:
+        pass
+    df, src = fetch_candles(asset, interval)
+    return df, src
 
 
 def fetch_yahoo_news(symbol: str, max_items: int = 6) -> List[Dict[str, str]]:

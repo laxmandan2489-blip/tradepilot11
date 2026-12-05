@@ -119,9 +119,10 @@ def render_trade_chart_png(df: pd.DataFrame, analysis: Dict[str, Any]) -> Option
             zorder=9,
         )
 
-        title_main = f"{asset_name} ({tf})  |  {dec} SETUP READY (1:3)"
+        title_main = f"{asset_name} ({tf})  |  {dec} SETUP (TP1 1:2, TP2 1:3)"
         title_col = "#10b981" if dec == "BUY" else "#ef4444"
-        guide_headline = f"ACTION: ABHI {dec} KAREIN  |  Win Chance: {analysis['timemachine']['target_first_pct']}%"
+        edge = analysis.get("edge_summary") or {}
+        guide_headline = f"ACTION: {dec}  |  Tested Win: {edge.get('win_rate', 0)}%  |  Avg {edge.get('avg_r', 0):+.2f}R/trade"
         guide_lines = [
             f"1. Entry: {entry}   |   Stop Loss: {sl}   |   TP1 (1:2): {tp1}   |   TP2 (1:3): {tp2}",
             f"2. Rule: TP1 ({tp1}) hit hone par SL ko Entry ({entry}) par le aayein = ZERO RISK!",
@@ -188,8 +189,9 @@ def render_trade_chart_png(df: pd.DataFrame, analysis: Dict[str, Any]) -> Option
 
     # Strategy status row at bottom of card
     strat_tags = []
-    for s in analysis.get("strategy_breakdown", [])[:4]:
-        st = "PASS" if s["signal"] in ("BUY", "SELL") else "WAIT"
+    ordered = sorted(analysis.get("strategy_breakdown", []), key=lambda s: s["signal"] not in ("BUY", "SELL"))
+    for s in ordered[:4]:
+        st = ("PASS" if s.get("weight", 0) > 0 else "TEST") if s["signal"] in ("BUY", "SELL") else "WAIT"
         nm = _hinglish_clean(s["name"]).split("(")[0].strip()
         strat_tags.append(f"[{st}] {nm}")
     ax_info.text(0.03, 0.19, "Strategies:  " + "   |   ".join(strat_tags[:2]), color="#38bdf8", fontsize=8.8, fontweight="bold", va="center")

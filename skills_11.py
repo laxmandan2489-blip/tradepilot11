@@ -1,5 +1,8 @@
 """
-TradePilot11 v3.2 - Simple Hindi/Hinglish 11-Skill Pro Engine
+TradePilot11 v5.0 - Analysis engine
+v5.0: ensemble of PROVEN strategies only, pro risk manager gate, honest tested stats on every card,
+source label on every trade card, shadow paper-testing of every strategy signal.
+--- old notes (v3.2) ---
 - Full Weekly + Daily + 4H + 1H + 15m/5m Top-Down Alignment
 - Easy-to-read Hindi/Hinglish Telegram cards with exact Killzone timing & ₹500 default small-budget sizing
 - Parallel 5x faster scanning
@@ -18,6 +21,7 @@ import pandas as pd
 
 from market_data import fetch_candles, fetch_yahoo_news, generate_synthetic_candles
 from strategies import analyze_3month_macro, check_market_session_status, compute_mtf_matrix, evaluate_youtube_strategies
+from risk_manager import check_new_trade
 
 DATA_DIR = Path(__file__).resolve().parent
 JOURNAL_FILE = DATA_DIR / "paper_journal.json"
@@ -25,9 +29,15 @@ SETTINGS_FILE = DATA_DIR / "settings.json"
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "account_capital": 500.0,
-    "risk_per_trade_pct": 2.0,
+    "risk_per_trade_pct": 1.0,
     "min_rr_ratio": 3.0,
     "max_trades_per_day": 4,
+    "min_confluence": 2,
+    "daily_max_loss_r": 3.0,
+    "max_consecutive_losses": 3,
+    "loss_pause_hours": 6,
+    "max_open_trades": 3,
+    "news_trades_enabled": True,
     "min_timemachine_target_pct": 24.0,
     "paper_trading_only": True,
 }
@@ -141,7 +151,7 @@ def skill_04_exit(df: pd.DataFrame, direction: str, min_rr: float = 3.0, macro_3
 
 def skill_05_timemachine(
     df: pd.DataFrame, direction: str, entry: float, stop_loss: Optional[float], take_profit: Optional[float],
-    n_simulations: int = 10000, horizon_bars: int = 24, seed: int = 19,
+    n_simulations: int = 2000, horizon_bars: int = 24, seed: int = 19,
 ) -> Dict[str, Any]:
     if direction == "NO_TRADE" or stop_loss is None or take_profit is None or len(df) < 40:
         return {"simulations": 0, "target_first_pct": 0.0, "stop_first_pct": 0.0, "open_at_close_pct": 100.0, "expected_r": 0.0, "hist_trades": 0, "hist_win_rate_pct": 0.0, "verdict": "अभी ट्रेड ट्रिगर नहीं हुआ"}
@@ -230,7 +240,8 @@ def run_full_11_skill_analysis(
 
     mtf = compute_mtf_matrix(df_daily, df_htf, df_entry)
     macro_3m = analyze_3month_macro(df_daily)
-    strat = evaluate_youtube_strategies(df_entry, df_htf)
+    category = (asset.get("category") or "").lower()
+    strat = evaluate_youtube_strategies(df_entry, df_htf, category=category, min_confluence=int(cfg.get("min_confluence", 2)))
     df_ind = strat["df"]
     news = skill_02_news(asset, allow_network=allow_network)
     exit_plan = skill_04_exit(df_ind, strat["direction"], min_rr=float(cfg.get("min_rr_ratio", 3.0)), macro_3m=macro_3m)
@@ -238,19 +249,30 @@ def run_full_11_skill_analysis(
     budget = skill_06_budget(exit_plan["entry"], exit_plan["risk_distance"], cfg)
     smart_money = skill_11_smartmoney(df_ind)
 
+    # Honest "tested edge" of the strategies behind this trade (from backtest + shadow tests)
+    ms = strat.get("matched_signals", [])
+    edge_summary = {}
+    if ms:
+        n_tot = sum(x["edge"].get("n", 0) for x in ms)
+        if n_tot:
+            edge_summary = {
+                "n": n_tot,
+                "win_rate": round(sum(x["edge"].get("win_rate", 0) * x["edge"].get("n", 0) for x in ms) / n_tot, 1),
+                "avg_r": round(sum(x["edge"].get("score_r", 0) * x["edge"].get("n", 0) for x in ms) / n_tot, 2),
+            }
+
     block_reasons: List[str] = []
     if not session["is_open"] and not ignore_market_closed and override_df_entry is None:
         block_reasons.append(f"{session['status_badge']} — {session['reason']}")
-    if strat["regime"]["is_sideways"]:
+    if strat["regime"]["is_sideways"] and strat["direction"] == "NO_TRADE":
         block_reasons.append("मार्केट साइडवेज है: " + "; ".join(strat["regime"]["reasons"]))
     if strat["direction"] == "NO_TRADE":
-        block_reasons.append("अभी कोई मजबूत 1:3 स्ट्रेटेजी कन्फर्मेशन नहीं मिला (सही ब्रेकआउट का इंतज़ार करें)")
+        block_reasons.extend(strat.get("ensemble_notes") or ["अभी कोई मजबूत कन्फर्मेशन नहीं"])
     if news["high_impact_warning"]:
         block_reasons.append(news["warning_detail"])
-    if strat["direction"] != "NO_TRADE" and tm["expected_r"] < -0.15 and tm["target_first_pct"] < float(cfg.get("min_timemachine_target_pct", 24.0)):
-        block_reasons.append(f"Time Machine टेस्ट में जीत के चांस कम हैं ({tm['target_first_pct']}%)")
-    if today_trade_count() >= int(cfg.get("max_trades_per_day", 4)):
-        block_reasons.append(f"आज के {cfg['max_trades_per_day']} ट्रेड पूरे हो चुके हैं")
+    if strat["direction"] != "NO_TRADE" and override_df_entry is None:
+        ok, rm_reasons = check_new_trade(asset, strat["direction"], cfg)
+        block_reasons.extend(rm_reasons)
 
     risk_status = "PASS" if len(block_reasons) == 0 else "BLOCK"
     final_decision = strat["direction"] if risk_status == "PASS" else "NO_TRADE"
@@ -261,6 +283,7 @@ def run_full_11_skill_analysis(
         "confidence": strat["confidence"], "htf_bias": strat["htf_bias"], "mtf": mtf,
         "last_price": strat["last_price"], "rsi": strat["rsi"], "adx": strat["adx"],
         "regime": strat["regime"], "macro_3m": macro_3m, "strategy_breakdown": strat["strategy_breakdown"], "matched_strategies": strat["matched_strategies"],
+        "fired_signals": strat.get("fired_signals", []), "edge_summary": edge_summary, "signal_direction": strat["direction"],
         "watch_levels": strat["watch_levels"], "exit_plan": exit_plan, "timemachine": tm,
         "budget": budget, "news": news, "smart_money": smart_money,
         "risk_gate": {"status": risk_status, "blocks": block_reasons},
@@ -305,13 +328,26 @@ def format_macro_report(asset: Dict[str, Any], macro: Dict[str, Any], last_price
 
 
 
+def _force_demo(res: Dict[str, Any]) -> Dict[str, Any]:
+    """Demo only: show what a trade card looks like even before strategies are proven."""
+    fired = res.get("fired_signals") or []
+    if res.get("decision") != "NO_TRADE" or not fired:
+        return res
+    d = fired[0]["signal"]
+    ep = skill_04_exit(res["_chart_df"], d)
+    names = [f["name"] for f in fired if f["signal"] == d]
+    return {**res, "decision": d, "exit_plan": ep, "budget": skill_06_budget(ep["entry"], ep["risk_distance"], load_settings()),
+            "matched_strategies": names, "edge_summary": {}}
+
+
 def generate_demo_trade_bundle():
     from chart_generator import render_trade_chart_png
     df_demo = generate_synthetic_candles("uptrend_pullback", 240, 92500.0, seed=42)
     demo_asset = {"id": "BTCUSDT", "name": "Bitcoin (BTC/USDT) [सैंपल डेमो]", "category": "crypto", "provider": "binance", "yahoo_symbol": "BTC-USD", "binance_symbol": "BTCUSDT", "currency": "USD"}
     res = run_full_11_skill_analysis(demo_asset, timeframe="15m", allow_network=False, override_df_entry=df_demo, override_df_htf=df_demo, override_df_daily=df_demo, ignore_market_closed=True)
+    res = _force_demo(res)
     png = render_trade_chart_png(res.get("_chart_df"), res)
-    txt = "🧪 *सैंपल 1:3 ट्रेड कार्ड + लाइव ग्राफ (असली सेटअप ऐसा दिखेगा):*\n\n" + format_telegram_report(res)
+    txt = "🧪 *सैंपल ट्रेड कार्ड (डेमो — असली ट्रेड नहीं):*\n\n" + format_telegram_report(res, source="MANUAL_SCAN", trade_id="demo0000")
     return txt, png
 
 
@@ -319,103 +355,123 @@ def generate_demo_trade_report() -> str:
     df_demo = generate_synthetic_candles("uptrend_pullback", 240, 92500.0, seed=42)
     demo_asset = {"id": "BTCUSDT", "name": "Bitcoin (BTC/USDT) [सैंपल डेमो]", "category": "crypto", "provider": "binance", "yahoo_symbol": "BTC-USD", "binance_symbol": "BTCUSDT", "currency": "USD"}
     res = run_full_11_skill_analysis(demo_asset, timeframe="15m", allow_network=False, override_df_entry=df_demo, override_df_htf=df_demo, override_df_daily=df_demo, ignore_market_closed=True)
-    return "🧪 *सैंपल 1:3 ट्रेड कार्ड (असली सेटअप मिलने पर ऐसा मैसेज आएगा):*\n\n" + format_telegram_report(res)
+    return "🧪 *सैंपल 1:3 ट्रेड कार्ड (असली सेटअप मिलने पर ऐसा मैसेज आएगा):*\n\n" + format_telegram_report(_force_demo(res), source="MANUAL_SCAN", trade_id="demo0000")
 
 
-def format_telegram_report(res: Dict[str, Any]) -> str:
+def _timing_line(sess: Dict[str, Any]) -> str:
+    kz = sess.get("killzone", {})
+    if sess.get("is_open") and kz.get("in_killzone"):
+        return f"अभी बेस्ट टाइम ({kz.get('label', '')})"
+    if sess.get("is_open"):
+        return f"मार्केट खुला | अगला बेस्ट टाइम: {kz.get('next_window', '')}"
+    return f"मार्केट बंद | अगला: {kz.get('next_window', '')}"
+
+
+def format_telegram_report(res: Dict[str, Any], source: Optional[str] = None, trade_id: Optional[str] = None) -> str:
     """
-    Complete Pro Report in Easy Hindi:
-    - Top: Exact Trade Time (IST), Action, Success Chance %, Entry, SL, TP1(1:2)/TP2(1:3)/TP3(1:5-1:10)
-    - Details: Weekly/Daily/4H/1H Trend, 3M Wyckoff, Active Global Session, All Checked Strategies ✅/❌, Time Machine 10k Replay.
-    Nothing removed!
+    Simple, clear trade card:
+      1) WHAT to do (direction, entry, SL, targets, size)
+      2) WHERE it came from (source) + WHICH proven strategies + their tested record
+      3) short details
     """
+    from trade_tracker import SOURCE_LABELS
+
     asset, tf, dec, sess = res["asset"], res["timeframe"], res["decision"], res.get("session", {})
     if not res.get("ok"):
         return f"⚠️ *{asset['name']} ({tf})* — {sess.get('status_badge', '')}\n{res.get('reason', 'डेटा अभी उपलब्ध नहीं है।')}"
 
-    kz = sess.get("killzone", {})
-    gs = sess.get("global_sessions", {})
     mtf = res.get("mtf", {})
     macro = res.get("macro_3m", {})
-    next_time = kz.get("next_window", "अगला सेशन")
-
-    if sess.get("is_open") and kz.get("in_killzone"):
-        timing_line = f"अभी लाइव (बेस्ट टाइम चालू — {kz.get('label', '')})"
-    elif sess.get("is_open"):
-        timing_line = f"मार्केट खुला है | अगला बेस्ट टाइम: {next_time}"
-    else:
-        timing_line = f"मार्केट बंद है | कब ट्रेड लें: {next_time}"
-
-    mtf_block = (
-        f"📊 *सभी चार्ट्स का ट्रेंड:*\n"
-        f"• Weekly: {mtf.get('weekly', 'N/A')} | Daily: {mtf.get('daily', 'N/A')}\n"
-        f"• 4H: {mtf.get('h4', 'N/A')} | 1H: {mtf.get('h1', 'N/A')} | {tf}: {mtf.get('entry', 'N/A')}"
-    )
-    macro_block = (
-        f"🏛️ *3-महीने का बड़ा ट्रेंड:* {macro['wyckoff_phase']} | 3M: `{macro['ret_90d_pct']}%` | {macro['pd_zone']}"
-        if macro.get("available") else ""
-    )
-    strats_block = "\n".join(
-        f"  {'✅' if s['signal'] in ('BUY', 'SELL') else '❌'} *{s['name']}*: {s['detail']}"
-        for s in res.get("strategy_breakdown", [])
-    )
+    breakdown = res.get("strategy_breakdown", [])
+    src_line = f"📍 *सोर्स:* {SOURCE_LABELS.get(source, source)}\n" if source else ""
+    id_line = f"🆔 ट्रेड ID: `{trade_id}` | " if trade_id else ""
 
     if dec == "NO_TRADE":
-        blocks = "\n".join(f"• {b}" for b in res["risk_gate"]["blocks"])
+        blocks = "\n".join(f"• {b}" for b in res["risk_gate"]["blocks"][:5])
         wl = res["watch_levels"]
+        fired = [x for x in breakdown if x["signal"] in ("BUY", "SELL")]
+        proven = [x for x in fired if x.get("weight", 0) > 0]
         return (
-            f"🚫 *अभी रुकें (NO TRADE) — {asset['name']} ({tf})*\n"
-            f"💰 अभी का रेट: `{res['last_price']}` | {sess.get('status_badge', '')}\n"
-            f"⏰ *ट्रेड टाइम:* {timing_line}\n"
-            f"🌍 *एक्टिव ग्लोबल सेशन:* {gs.get('label', 'Live')}\n\n"
-            f"👉 *कब और कहाँ से ट्रेड लें (तैयार रहें):*\n"
-            f"• 🟢 *BUY:* `{wl['buy_above']}` के ऊपर जाए तब → SL `{wl['buy_sl']}` | 🎯 टारगेट (1:3) `{wl['buy_tp_1_3']}`\n"
-            f"• 🔴 *SELL:* `{wl['sell_below']}` के नीचे जाए तब → SL `{wl['sell_sl']}` | 🎯 टारगेट (1:3) `{wl['sell_tp_1_3']}`\n\n"
-            f"*क्यों अभी रुकना है:*\n{blocks}\n\n"
-            f"{mtf_block}\n"
-            f"{macro_block}\n\n"
-            f"🧠 *चेक की गई सभी स्ट्रेटेजी:*\n{strats_block}\n"
-            f"🏦 *स्मार्ट मनी ज़ोन:* _{res['smart_money']['note']}_"
+            f"🚫 *अभी ट्रेड नहीं — {asset['name']} ({tf})*\n"
+            f"{src_line}"
+            f"💰 रेट `{res['last_price']}` | {sess.get('status_badge', '')}\n"
+            f"⏰ {_timing_line(sess)}\n\n"
+            f"*क्यों रुकना है:*\n{blocks}\n\n"
+            f"👀 *नज़र रखें:* BUY `{wl['buy_above']}` के ऊपर | SELL `{wl['sell_below']}` के नीचे\n"
+            f"🧠 सिग्नल दे रही स्ट्रेटेजी: `{len(fired)}` (इनमें प्रूवन: `{len(proven)}`) | 1H ट्रेंड: {res.get('htf_bias')}"
         )
 
-    ep, tm, bg = res["exit_plan"], res["timemachine"], res["budget"]
+    ep, bg = res["exit_plan"], res["budget"]
     emoji = "🟢" if dec == "BUY" else "🔴"
-    action_hi = "अभी BUY करें (खरीदें)" if dec == "BUY" else "अभी SELL करें (बेचें)"
     sl_side = "नीचे" if dec == "BUY" else "ऊपर"
+    matched = [x for x in breakdown if x["name"] in res.get("matched_strategies", [])]
+    why_lines = []
+    for x in matched:
+        e = x.get("edge", {})
+        why_lines.append(f"✅ *{x['name']}* — {e.get('status_hi', '')}\n   _{x['detail']}_ | टेस्ट `{e.get('n', 0)}` ट्रेड, Win `{e.get('win_rate', 0)}%`, औसत `{e.get('score_r', 0):+.2f}R`")
+    others = len([x for x in breakdown if x["signal"] in ("BUY", "SELL")]) - len(matched)
+    es = res.get("edge_summary") or {}
+    edge_line = (f"📈 *टेस्टेड रिकॉर्ड:* `{es.get('n', 0)}` पिछले टेस्ट | Win `{es.get('win_rate', 0)}%` | औसत `{es.get('avg_r', 0):+.2f}R`/ट्रेड\n"
+                 if es else "")
+    macro_line = f"• 3 महीने: {macro['wyckoff_phase']} ({macro['ret_90d_pct']}%)\n" if macro.get("available") else ""
 
     return (
-        f"{emoji} *{action_hi} — {asset['name']} ({tf})*\n"
-        f"⏰ *ट्रेड टाइम:* {timing_line}\n"
-        f"🌍 *एक्टिव ग्लोबल सेशन:* {gs.get('label', 'Live')}\n"
-        f"📈 *ट्रेड सफल होने का चांस:* `{tm['target_first_pct']}%` _(10,000 बैकटेस्ट)_ | *पिछला रिकॉर्ड:* `{tm['hist_win_rate_pct']}%` | *भरोसा:* `{res['confidence']}/100`\n\n"
-        f"🎯 *सीधा 1:3 से 1:{ep.get('runner_rr', 6.0)} ट्रेड प्लान:*\n"
-        f"• 📌 *एंट्री रेट (यहाँ से लें):* `{ep['entry']}`\n"
-        f"• 🛑 *स्टॉप लॉस:* `{ep['stop_loss']}` _(इसके {sl_side} निकल जाएं)_\n"
-        f"• ⚡ *टारगेट 1 (1:2 सेफ):* `{ep['tp_partial']}` _(40% बुक करें + SL एंट्री पर लाएं = 0 रिस्क)_\n"
-        f"• 🏆 *टारगेट 2 (1:3 कोर):* `{ep['take_profit']}` _(40% और बुक करें)_\n"
-        f"• 🚀 *टारगेट 3 (1:{ep.get('runner_rr', 6.0)} बड़ा रनर):* `{ep.get('tp_runner', ep['take_profit'])}` _(बाकी 20% ट्रेलिंग SL से)_\n"
-        f"• 💼 *बजट रिस्क (₹{bg['capital']} पर {bg['risk_pct']}% = ₹{bg['max_loss_amount']}):* साइज `{bg['position_units']}`\n\n"
-        f"{mtf_block}\n"
-        f"{macro_block}\n\n"
-        f"🧠 *कौन-कौन सी स्ट्रेटेजी मैच हुईं:*\n{strats_block}\n\n"
-        f"⏳ *Time Machine (10,000 बैकटेस्ट):* टारगेट पहले `{tm['target_first_pct']}%` | SL पहले `{tm['stop_first_pct']}%` | Avg `{tm['expected_r']}R` → *{tm['verdict']}*"
+        f"{emoji} *{dec} — {asset['name']}* | {tf}\n"
+        f"{src_line}"
+        f"{id_line}⏰ {_timing_line(sess)}\n\n"
+        f"🎯 *ट्रेड प्लान:*\n"
+        f"• 📌 एंट्री: `{ep['entry']}`\n"
+        f"• 🛑 स्टॉप लॉस: `{ep['stop_loss']}` _(इसके {sl_side} गया तो बाहर)_\n"
+        f"• ⚡ टारगेट 1 (1:2): `{ep['tp_partial']}` → 50% बुक + SL एंट्री पर\n"
+        f"• 🏆 टारगेट 2 (1:3): `{ep['take_profit']}` → बाकी 50% बुक\n"
+        f"• 💼 साइज़: `{bg['position_units']}` (₹{bg['capital']:.0f} पर {bg['risk_pct']}% = ₹{bg['max_loss_amount']} रिस्क)\n\n"
+        f"{edge_line}"
+        f"🧠 *क्यों ये ट्रेड (प्रूवन स्ट्रेटेजी):*\n" + "\n".join(why_lines) +
+        (f"\n_+{others} और स्ट्रेटेजी ने सिग्नल दिया पर वो अभी टेस्टिंग/बंद हैं_" if others > 0 else "") + "\n\n"
+        f"📋 *डिटेल:*\n"
+        f"• ट्रेंड: W {mtf.get('weekly', '-')} | D {mtf.get('daily', '-')} | 4H {mtf.get('h4', '-')} | 1H {mtf.get('h1', '-')}\n"
+        f"{macro_line}"
+        f"• ADX `{res.get('adx')}` | RSI `{res.get('rsi')}` | {res['smart_money']['note']}\n"
+        f"_⚠️ पहले पेपर/छोटे साइज़ में। SL कभी न हटाएं।_"
     )
 
 
-def format_scan_summary_no_trade(scan: Dict[str, Any]) -> str:
-    lines = [f"🚫 *अभी कोई साफ 1:3 ट्रेड नहीं है ({scan['timeframe']})*", f"🕒 _{scan['scanned_at']}_\n", "📊 *सभी मार्केट का हाल और अगला बेस्ट टाइम:*"]
-    open_candidate = None
+def format_scan_summary_no_trade(scan: Dict[str, Any], source: Optional[str] = None) -> str:
+    lines = [f"🚫 *अभी कोई पक्का ट्रेड नहीं ({scan['timeframe']})*", f"🕒 _{scan['scanned_at']}_\n"]
     for r in scan["all_results"]:
         asset, sess = r["asset"], r.get("session", {})
         if not r.get("ok"):
             lines.append(f"• *{asset['id']}* — {sess.get('status_badge', '⚠️')}")
             continue
-        kz = sess.get("killzone", {})
-        lines.append(f"• *{asset['id']}* (`{r['last_price']}`) — {sess.get('status_badge', '')} | ⏰ _{kz.get('next_window', '')}_")
-        if sess.get("is_open") and open_candidate is None:
-            open_candidate = r
+        blocks = r.get("risk_gate", {}).get("blocks", [])
+        why = blocks[0] if blocks else ""
+        if not sess.get("is_open"):
+            why = f"बंद | {sess.get('killzone', {}).get('next_window', '')}"
+        lines.append(f"• *{asset['id']}* `{r['last_price']}` — _{why[:90]}_")
+    lines.append("\n_बॉट तभी ट्रेड देता है जब टेस्ट-पास (प्रूवन) स्ट्रेटेजी साथ में हाँ कहें और रिस्क नियम ठीक हों।_")
+    return "\n".join(lines)
 
-    out = "\n".join(lines)
-    if open_candidate is not None:
-        out += "\n\n━━━━━━━━━━━━━━━\n🔍 *खुले मार्केट का पूरा आसान एनालिसिस:*\n\n" + format_telegram_report(open_candidate)
-    return out
+
+def record_shadow_tests(results: List[Dict[str, Any]]) -> int:
+    """
+    Every strategy that fires gets its OWN paper trade (shadow test), whether or not it's trusted yet.
+    This is how the bot keeps testing strategies forward in live markets and auto-promotes/demotes them.
+    """
+    from trade_tracker import record_trade_signal
+
+    n = 0
+    for r in results:
+        if not r.get("ok") or not r.get("session", {}).get("is_open"):
+            continue
+        df = r.get("_chart_df")
+        if df is None or len(df) < 20:
+            continue
+        for sig in r.get("fired_signals", []):
+            ep = skill_04_exit(df, sig["signal"])
+            if ep["stop_loss"] is None:
+                continue
+            rec = record_trade_signal("SHADOW", r["asset"], r["timeframe"], sig["signal"], ep["entry"], ep["stop_loss"],
+                                      ep["tp_partial"], ep["take_profit"], strategies=[sig["name"]], shadow=True)
+            if not rec.get("_duplicate"):
+                n += 1
+    return n

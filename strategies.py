@@ -1,5 +1,12 @@
 """
-TradePilot11 v3.2 - Simple Hindi/Hinglish Pro Institutional Engine
+TradePilot11 v5.0 - Pro Strategy Engine (Ensemble + Self-Tested Strategies)
+v5.0 changes:
+- Supertrend ab REAL Supertrend hai (pehle wala almost har candle par BUY/SELL de deta tha = noise)
+- 4 nayi candidate strategies (RSI-2 Pullback, EMA 9/21 Cross, VWAP Reclaim, India ORB)
+- Koi bhi strategy tab tak live trade nahi deti jab tak Strategy Lab (backtest) + Shadow paper
+  testing me uska edge prove na ho (status ACTIVE/BOOSTED). Fail hone par auto COOLDOWN/PAUSE.
+- Trade sirf tab jab: 2+ proven strategies same direction (ya 1 BOOSTED) + HTF trend against na ho
+--- old notes ---
 Includes:
 - Full Multi-Timeframe Top-Down Alignment: Weekly (1W) -> Daily (1D) -> 4H -> 1H -> 15m/5m
 - Exact IST Killzone / Best Trade Timing Calculator (tells user exact next trade window)
@@ -14,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from strategy_brain import get_strategy_weight
+from strategy_brain import get_strategy_status, load_brain
 
 NSE_HOLIDAYS = {
     "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03",
@@ -178,7 +185,37 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     d["swing_high_10"] = high.rolling(10).max().shift(1)
     d["swing_low_10"] = low.rolling(10).min().shift(1)
     d["vol_sma20"] = vol.rolling(20, min_periods=5).mean()
+
+    # v5.0 extra indicators
+    d["ema9"] = close.ewm(span=9, adjust=False).mean()
+    d["ema21"] = close.ewm(span=21, adjust=False).mean()
+    g2 = delta.clip(lower=0).ewm(alpha=1 / 2, adjust=False).mean()
+    l2 = (-delta.clip(upper=0)).ewm(alpha=1 / 2, adjust=False).mean()
+    d["rsi2"] = (100.0 - (100.0 / (1.0 + g2 / l2.replace(0, np.nan)))).fillna(50.0)
+    st_line, st_dir = _supertrend(high.to_numpy(float), low.to_numpy(float), close.to_numpy(float), d["atr"].to_numpy(float), 3.0)
+    d["supertrend"] = st_line
+    d["st_dir"] = st_dir
     return d
+
+
+def _supertrend(high: np.ndarray, low: np.ndarray, close: np.ndarray, atr: np.ndarray, mult: float = 3.0):
+    """Classic Supertrend (ATR 14, multiplier 3). st_dir = +1 bullish, -1 bearish."""
+    n = len(close)
+    hl2 = (high + low) / 2.0
+    ub = hl2 + mult * atr
+    lb = hl2 - mult * atr
+    fub, flb = ub.copy(), lb.copy()
+    st = np.full(n, np.nan)
+    dirn = np.ones(n)
+    for i in range(1, n):
+        fub[i] = ub[i] if (ub[i] < fub[i - 1] or close[i - 1] > fub[i - 1]) else fub[i - 1]
+        flb[i] = lb[i] if (lb[i] > flb[i - 1] or close[i - 1] < flb[i - 1]) else flb[i - 1]
+        if dirn[i - 1] == 1:
+            dirn[i] = -1 if close[i] < flb[i] else 1
+        else:
+            dirn[i] = 1 if close[i] > fub[i] else -1
+        st[i] = flb[i] if dirn[i] == 1 else fub[i]
+    return st, dirn
 
 
 def _trend_tag(df: Optional[pd.DataFrame], short_span: int = 20, long_span: int = 50) -> str:
@@ -358,17 +395,20 @@ def detect_macd_rsi_momentum(df: pd.DataFrame) -> Dict[str, Any]:
 
 
 def detect_supertrend_atr(df: pd.DataFrame) -> Dict[str, Any]:
-    """Strategy 5: Supertrend + ATR Trend Rider (proven trend continuation on India/Crypto/Gold)."""
-    last, prev = df.iloc[-1], df.iloc[-2]
-    hl2 = (df["high"] + df["low"]) / 2.0
-    upper_band = hl2 + 2.2 * df["atr"]
-    lower_band = hl2 - 2.2 * df["atr"]
-    close = float(last["close"])
-    if close > float(lower_band.iloc[-2]) and close > float(last["ema20"]) and float(last["adx"]) >= 22:
-        return {"name": "Supertrend + ATR ट्रेंड राइडर", "signal": "BUY", "score": 20, "detail": f"Supertrend बुलिश सपोर्ट के ऊपर (ADX {float(last['adx']):.0f})"}
-    if close < float(upper_band.iloc[-2]) and close < float(last["ema20"]) and float(last["adx"]) >= 22:
-        return {"name": "Supertrend + ATR ट्रेंड राइडर", "signal": "SELL", "score": 20, "detail": f"Supertrend बेयरिश रेजिस्टेंस के नीचे (ADX {float(last['adx']):.0f})"}
-    return {"name": "Supertrend + ATR ट्रेंड राइडर", "signal": "NONE", "score": 0, "detail": "साफ Supertrend ट्रेंड नहीं"}
+    """Real Supertrend(14,3): signal only on a FRESH flip (last 3 bars) or first pullback hold, with ADX >= 20."""
+    name = "Supertrend + ATR ट्रेंड राइडर"
+    if len(df) < 30 or "st_dir" not in df:
+        return {"name": name, "signal": "NONE", "score": 0, "detail": "डेटा कम है"}
+    dirs = df["st_dir"].tail(4).to_numpy()
+    last = df.iloc[-1]
+    adx = float(last["adx"])
+    flipped_up = dirs[-1] == 1 and (dirs[:-1] == -1).any()
+    flipped_dn = dirs[-1] == -1 and (dirs[:-1] == 1).any()
+    if flipped_up and adx >= 20 and float(last["close"]) > float(last["ema50"]):
+        return {"name": name, "signal": "BUY", "score": 22, "detail": f"Supertrend अभी बुलिश पलटा (ADX {adx:.0f})"}
+    if flipped_dn and adx >= 20 and float(last["close"]) < float(last["ema50"]):
+        return {"name": name, "signal": "SELL", "score": 22, "detail": f"Supertrend अभी बेयरिश पलटा (ADX {adx:.0f})"}
+    return {"name": name, "signal": "NONE", "score": 0, "detail": "Supertrend में फ्रेश सिग्नल नहीं"}
 
 
 def detect_bb_squeeze_breakout(df: pd.DataFrame) -> Dict[str, Any]:
@@ -384,6 +424,173 @@ def detect_bb_squeeze_breakout(df: pd.DataFrame) -> Dict[str, Any]:
         if float(last["close"]) < float(last["bb_lower"]):
             return {"name": "Bollinger Squeeze ब्रेकआउट", "signal": "SELL", "score": 22, "detail": "Squeeze के बाद नीचे की ओर फ्रेश ब्रेकआउट"}
     return {"name": "Bollinger Squeeze ब्रेकआउट", "signal": "NONE", "score": 0, "detail": "कोई फ्रेश Squeeze ब्रेकआउट नहीं"}
+
+
+def detect_rsi2_pullback(df: pd.DataFrame) -> Dict[str, Any]:
+    """Connors RSI-2: strong trend (above EMA200) + very short-term oversold dip = buy the dip (and mirror)."""
+    name = "RSI-2 पुलबैक (Connors)"
+    if len(df) < 210:
+        return {"name": name, "signal": "NONE", "score": 0, "detail": "डेटा कम है"}
+    last = df.iloc[-1]
+    c, e200, e50, r2 = float(last["close"]), float(last["ema200"]), float(last["ema50"]), float(last["rsi2"])
+    if c > e200 and e50 > e200 and r2 < 8:
+        return {"name": name, "signal": "BUY", "score": 20, "detail": f"अपट्रेंड में छोटी गिरावट (RSI2 {r2:.0f})"}
+    if c < e200 and e50 < e200 and r2 > 92:
+        return {"name": name, "signal": "SELL", "score": 20, "detail": f"डाउनट्रेंड में छोटी तेज़ी (RSI2 {r2:.0f})"}
+    return {"name": name, "signal": "NONE", "score": 0, "detail": f"RSI2 {r2:.0f} — कोई extreme नहीं"}
+
+
+def detect_ema_cross(df: pd.DataFrame) -> Dict[str, Any]:
+    """EMA 9/21 fresh crossover (last 2 bars) in direction of EMA200 with ADX >= 20."""
+    name = "EMA 9/21 क्रॉसओवर"
+    if len(df) < 210:
+        return {"name": name, "signal": "NONE", "score": 0, "detail": "डेटा कम है"}
+    diff = (df["ema9"] - df["ema21"]).tail(3).to_numpy()
+    last = df.iloc[-1]
+    adx, c, e200 = float(last["adx"]), float(last["close"]), float(last["ema200"])
+    if diff[-1] > 0 and (diff[:-1] <= 0).any() and c > e200 and adx >= 20:
+        return {"name": name, "signal": "BUY", "score": 18, "detail": f"EMA9 ने EMA21 को ऊपर काटा (ADX {adx:.0f})"}
+    if diff[-1] < 0 and (diff[:-1] >= 0).any() and c < e200 and adx >= 20:
+        return {"name": name, "signal": "SELL", "score": 18, "detail": f"EMA9 ने EMA21 को नीचे काटा (ADX {adx:.0f})"}
+    return {"name": name, "signal": "NONE", "score": 0, "detail": "कोई फ्रेश EMA क्रॉस नहीं"}
+
+
+def detect_vwap_reclaim(df: pd.DataFrame) -> Dict[str, Any]:
+    """Price was below VWAP for 5+ bars then closes back above with volume (institutional reclaim) — and mirror."""
+    name = "VWAP रिक्लेम"
+    if len(df) < 40:
+        return {"name": name, "signal": "NONE", "score": 0, "detail": "डेटा कम है"}
+    c = df["close"].tail(7).to_numpy()
+    v = df["vwap"].tail(7).to_numpy()
+    last = df.iloc[-1]
+    vol_ratio = float(last["volume"]) / max(float(last["vol_sma20"]), 1e-9)
+    if (c[:-1][-5:] < v[:-1][-5:]).all() and c[-1] > v[-1] and vol_ratio >= 1.2 and float(last["ema20"]) > float(last["ema50"]) * 0.999:
+        return {"name": name, "signal": "BUY", "score": 18, "detail": f"VWAP वापस ऊपर पकड़ा (वॉल्यूम {vol_ratio:.1f}x)"}
+    if (c[:-1][-5:] > v[:-1][-5:]).all() and c[-1] < v[-1] and vol_ratio >= 1.2 and float(last["ema20"]) < float(last["ema50"]) * 1.001:
+        return {"name": name, "signal": "SELL", "score": 18, "detail": f"VWAP के नीचे टूटा (वॉल्यूम {vol_ratio:.1f}x)"}
+    return {"name": name, "signal": "NONE", "score": 0, "detail": "VWAP रिक्लेम नहीं"}
+
+
+def detect_india_orb(df: pd.DataFrame) -> Dict[str, Any]:
+    """Opening Range Breakout (9:15-9:30 IST range) — India only, valid 9:30 AM to 1:00 PM IST."""
+    name = "ओपनिंग रेंज ब्रेकआउट (India ORB)"
+    try:
+        idx = pd.DatetimeIndex(df.index)
+        if idx.tz is None:
+            idx = idx.tz_localize("UTC")
+        ist = idx.tz_convert("Asia/Kolkata")
+        last_t = ist[-1]
+        mins = last_t.hour * 60 + last_t.minute
+        if not (570 <= mins <= 780):
+            return {"name": name, "signal": "NONE", "score": 0, "detail": "ORB का समय नहीं (9:30-1:00)"}
+        same_day = (ist.date == last_t.date())
+        bar_mins = ist.hour * 60 + ist.minute
+        or_mask = same_day & (bar_mins >= 555) & (bar_mins < 570)
+        if or_mask.sum() == 0:
+            return {"name": name, "signal": "NONE", "score": 0, "detail": "ओपनिंग रेंज डेटा नहीं"}
+        or_high = float(df["high"][or_mask].max())
+        or_low = float(df["low"][or_mask].min())
+        c, pc = float(df["close"].iloc[-1]), float(df["close"].iloc[-2])
+        if c > or_high and pc <= or_high:
+            return {"name": name, "signal": "BUY", "score": 20, "detail": f"9:15-9:30 की रेंज ऊपर टूटी ({or_high:.1f})"}
+        if c < or_low and pc >= or_low:
+            return {"name": name, "signal": "SELL", "score": 20, "detail": f"9:15-9:30 की रेंज नीचे टूटी ({or_low:.1f})"}
+    except Exception:
+        pass
+    return {"name": name, "signal": "NONE", "score": 0, "detail": "ORB ब्रेक नहीं"}
+
+
+# Registry: every strategy the bot knows. mean_reversion=True strategies are allowed in sideways markets.
+STRATEGY_REGISTRY: List[Dict[str, Any]] = [
+    {"name": "ICT / SMC (Sweep + FVG)", "fn": detect_fvg_and_sweep, "mean_reversion": False, "categories": None},
+    {"name": "EMA + VWAP ट्रेंड पुलबैक", "fn": detect_ema_vwap_pullback, "mean_reversion": False, "categories": None},
+    {"name": "ब्रेकआउट (BOS / ORB)", "fn": detect_bos_breakout, "mean_reversion": False, "categories": None},
+    {"name": "MACD + RSI मोमेंटम", "fn": detect_macd_rsi_momentum, "mean_reversion": False, "categories": None},
+    {"name": "Supertrend + ATR ट्रेंड राइडर", "fn": detect_supertrend_atr, "mean_reversion": False, "categories": None},
+    {"name": "Bollinger Squeeze ब्रेकआउट", "fn": detect_bb_squeeze_breakout, "mean_reversion": False, "categories": None},
+    {"name": "RSI-2 पुलबैक (Connors)", "fn": detect_rsi2_pullback, "mean_reversion": True, "categories": None},
+    {"name": "EMA 9/21 क्रॉसओवर", "fn": detect_ema_cross, "mean_reversion": False, "categories": None},
+    {"name": "VWAP रिक्लेम", "fn": detect_vwap_reclaim, "mean_reversion": False, "categories": None},
+    {"name": "ओपनिंग रेंज ब्रेकआउट (India ORB)", "fn": detect_india_orb, "mean_reversion": False, "categories": ["india"]},
+]
+
+
+def run_all_detectors(d: pd.DataFrame, category: str) -> List[Dict[str, Any]]:
+    """Run every registered detector on an indicator dataframe. Returns raw signals (no brain gating)."""
+    out = []
+    for spec in STRATEGY_REGISTRY:
+        if spec["categories"] and category not in spec["categories"]:
+            continue
+        try:
+            res = spec["fn"](d)
+        except Exception as exc:
+            res = {"name": spec["name"], "signal": "NONE", "score": 0, "detail": f"error: {exc}"}
+        res["mean_reversion"] = spec["mean_reversion"]
+        out.append(res)
+    return out
+
+
+def htf_bias_from_df(df_htf: Optional[pd.DataFrame], d_entry: pd.DataFrame) -> str:
+    if df_htf is not None and len(df_htf) >= 50:
+        dh = df_htf
+        if "ema50" not in dh:
+            c = dh["close"]
+            dh = dh.assign(ema20=c.ewm(span=20, adjust=False).mean(), ema50=c.ewm(span=50, adjust=False).mean())
+        h = dh.iloc[-1]
+        if float(h["close"]) > float(h["ema50"]) and float(h["ema20"]) > float(h["ema50"]):
+            return "BULLISH"
+        if float(h["close"]) < float(h["ema50"]) and float(h["ema20"]) < float(h["ema50"]):
+            return "BEARISH"
+        return "NEUTRAL"
+    last = d_entry.iloc[-1]
+    return "BULLISH" if float(last["ema20"]) > float(last["ema50"]) else "BEARISH"
+
+
+def ensemble_decision(signals: List[Dict[str, Any]], regime: Dict[str, Any], htf_bias: str, category: str, min_confluence: int = 2) -> Dict[str, Any]:
+    """
+    Pro gating — trade only when PROVEN strategies agree:
+    - only strategies with status ACTIVE/BOOSTED (weight > 0) for THIS market type can vote
+    - in a sideways market only mean-reversion strategies can vote
+    - proven strategies must not disagree with each other
+    - higher-timeframe trend must not be against the trade
+    - needs `min_confluence` proven strategies, or 1 BOOSTED strategy
+    """
+    usable_buy, usable_sell, notes = [], [], []
+    brain = load_brain()
+    for s in signals:
+        st = get_strategy_status(s["name"], category, brain=brain)
+        s["status"] = st["status"]
+        s["weight"] = st["weight"]
+        s["edge"] = st
+        if s["signal"] not in ("BUY", "SELL"):
+            continue
+        if st["weight"] <= 0:
+            s["detail"] += f" [{st['status_hi']} — लाइव में इस्तेमाल नहीं]"
+            continue
+        if regime.get("is_sideways") and not s.get("mean_reversion"):
+            s["detail"] += " [साइडवेज — इग्नोर]"
+            continue
+        (usable_buy if s["signal"] == "BUY" else usable_sell).append(s)
+
+    direction, side, confidence = "NO_TRADE", [], 0
+    if usable_buy and usable_sell:
+        notes.append("प्रूवन स्ट्रेटेजी आपस में उल्टी दिशा बता रही हैं (BUY vs SELL)")
+    elif usable_buy or usable_sell:
+        side = usable_buy or usable_sell
+        cand = "BUY" if usable_buy else "SELL"
+        boosted = any(x["status"] == "BOOSTED" for x in side)
+        if (cand == "BUY" and htf_bias == "BEARISH") or (cand == "SELL" and htf_bias == "BULLISH"):
+            notes.append(f"बड़ा ट्रेंड (1H) {htf_bias} है — उसके उल्टा ट्रेड नहीं")
+        elif len(side) < min_confluence and not boosted:
+            notes.append(f"सिर्फ़ {len(side)} प्रूवन स्ट्रेटेजी मैच हुई — कम से कम {min_confluence} चाहिए")
+        else:
+            direction = cand
+            raw = sum(x["score"] * x["weight"] for x in side) + (12 if htf_bias in ("BULLISH", "BEARISH") else 0)
+            confidence = int(min(95, raw))
+    else:
+        notes.append("कोई भी प्रूवन (टेस्ट पास) स्ट्रेटेजी सिग्नल नहीं दे रही")
+
+    return {"direction": direction, "confidence": confidence, "matched": [x["name"] for x in side] if direction != "NO_TRADE" else [], "matched_signals": side if direction != "NO_TRADE" else [], "notes": notes}
 
 
 def compute_watch_levels(df: pd.DataFrame, min_rr: float = 3.0) -> Dict[str, Any]:
@@ -409,53 +616,18 @@ def compute_watch_levels(df: pd.DataFrame, min_rr: float = 3.0) -> Dict[str, Any
     }
 
 
-def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.DataFrame] = None) -> Dict[str, Any]:
+def evaluate_youtube_strategies(df_entry: pd.DataFrame, df_htf: Optional[pd.DataFrame] = None, category: str = "", min_confluence: int = 2) -> Dict[str, Any]:
     d = compute_indicators(df_entry)
     regime = detect_sideways_regime(d)
-
-    htf_bias = "NEUTRAL"
-    if df_htf is not None and len(df_htf) >= 50:
-        dh = compute_indicators(df_htf)
-        hlast = dh.iloc[-1]
-        if float(hlast["close"]) > float(hlast["ema50"]) and float(hlast["ema20"]) > float(hlast["ema50"]):
-            htf_bias = "BULLISH"
-        elif float(hlast["close"]) < float(hlast["ema50"]) and float(hlast["ema20"]) < float(hlast["ema50"]):
-            htf_bias = "BEARISH"
-    else:
-        last = d.iloc[-1]
-        htf_bias = "BULLISH" if float(last["ema20"]) > float(last["ema50"]) else "BEARISH"
-
-    checks = [detect_fvg_and_sweep(d), detect_ema_vwap_pullback(d), detect_bos_breakout(d), detect_macd_rsi_momentum(d), detect_supertrend_atr(d), detect_bb_squeeze_breakout(d)]
-    buy_score, sell_score, matched = 0, 0, []
-    for res in checks:
-        w = get_strategy_weight(res["name"])
-        res["weight"] = w
-        if w <= 0.0:
-            res["detail"] = "[AUTO-MUTED: पिछला रिकॉर्ड कमजोर]"
-            continue
-        adj_score = int(round(res["score"] * w))
-        if res["signal"] == "BUY":
-            buy_score += adj_score
-            matched.append(res["name"])
-        elif res["signal"] == "SELL":
-            sell_score += adj_score
-            matched.append(res["name"])
-
-    if htf_bias == "BULLISH" and buy_score > 0:
-        buy_score += 18
-    elif htf_bias == "BEARISH" and sell_score > 0:
-        sell_score += 18
-
-    direction, confidence = "NO_TRADE", 0
-    if not regime["is_sideways"]:
-        if buy_score > sell_score and buy_score >= 35:
-            direction, confidence = "BUY", min(98, buy_score)
-        elif sell_score > buy_score and sell_score >= 35:
-            direction, confidence = "SELL", min(98, sell_score)
-
+    htf_bias = htf_bias_from_df(df_htf, d)
+    signals = run_all_detectors(d, category)
+    fired = [{"name": s["name"], "signal": s["signal"]} for s in signals if s["signal"] in ("BUY", "SELL")]
+    ens = ensemble_decision(signals, regime, htf_bias, category, min_confluence)
+    last_close = float(d["close"].iloc[-1])
     return {
-        "df": d, "regime": regime, "htf_bias": htf_bias, "direction": direction, "confidence": confidence,
-        "strategy_breakdown": checks, "matched_strategies": matched, "watch_levels": compute_watch_levels(d),
-        "last_price": round(float(d["close"].iloc[-1]), 2 if float(d["close"].iloc[-1]) > 50 else 5),
+        "df": d, "regime": regime, "htf_bias": htf_bias, "direction": ens["direction"], "confidence": ens["confidence"],
+        "strategy_breakdown": signals, "matched_strategies": ens["matched"], "matched_signals": ens["matched_signals"],
+        "ensemble_notes": ens["notes"], "fired_signals": fired, "watch_levels": compute_watch_levels(d),
+        "last_price": round(last_close, 2 if last_close > 50 else 5),
         "atr": float(d["atr"].iloc[-1]), "rsi": round(float(d["rsi"].iloc[-1]), 2), "adx": regime["adx"],
     }

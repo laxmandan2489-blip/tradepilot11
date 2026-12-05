@@ -235,5 +235,56 @@ def format_news_telegram(alerts: List[Dict[str, Any]], header: str = "🛡️ *�
             f"{a['badge']}\n"
             f"• *[{a['market']} | {a['source']}]* {a['title']}{link_part}\n"
         )
-    lines.append("ℹ️ _नोट: न्यूज़ सिर्फ़ सावधानी के लिए है — असली BUY/SELL हमेशा चार्ट के `/trade` सिग्नल से ही लें।_")
+    lines.append("ℹ️ _नोट: न्यूज़ से ट्रेड तभी आता है जब चार्ट भी उसी दिशा में कन्फर्म करे (सोर्स: 📰 न्यूज़)।_")
     return "\n".join(lines)
+
+
+# ───────────── v5.0: News -> tradeable direction (always needs chart confirmation) ─────────────
+RISK_OFF_KEYWORDS = ("war escalat", "missile strike", "imposes tariff", "tariffs on", "bank failure", "recession confirmed")
+USD_DOVISH = ("cuts interest rate", "rate cut", "fed cuts", "inflation cools", "inflation eases", "cpi cools", "stimulus")
+USD_HAWKISH = ("raises interest rate", "rate hike", "fed hikes", "inflation surges", "cpi rises", "emergency rate")
+
+
+def map_news_to_trades(alert: Dict[str, Any]) -> List[Dict[str, str]]:
+    """
+    Convert a verified high-impact headline into candidate (asset, direction) ideas.
+    These are NOT traded blindly — telegram_bot only takes them when the 15m chart agrees.
+    """
+    kws = [k.lower() for k in alert.get("keywords", [])]
+    title = alert.get("title", "").lower()
+    market = alert.get("market", "")
+    ideas: List[Dict[str, str]] = []
+
+    def add(aid: str, d: str, why: str):
+        if not any(x["asset_id"] == aid for x in ideas):
+            ideas.append({"asset_id": aid, "direction": d, "why": why})
+
+    if any(k in title for k in RISK_OFF_KEYWORDS):
+        add("XAUUSD", "BUY", "रिस्क-ऑफ / युद्ध / टैरिफ → सोना ऊपर")
+        add("NIFTY50", "SELL", "रिस्क-ऑफ → शेयर बाज़ार दबाव में")
+        add("BTCUSDT", "SELL", "रिस्क-ऑफ → crypto दबाव में")
+        return ideas
+
+    is_india = "INDIA" in market or "rbi" in title or "sebi" in title or "nifty" in title or "sensex" in title
+    is_crypto = "CRYPTO" in market or "bitcoin" in title or "crypto" in title
+    dovish = any(k in title for k in USD_DOVISH)
+    hawkish = any(k in title for k in USD_HAWKISH)
+
+    if is_india:
+        d = "BUY" if alert.get("sentiment") == "BULLISH" else "SELL"
+        add("NIFTY50", d, "इंडिया पॉलिसी/कॉर्पोरेट न्यूज़")
+        add("BANKNIFTY", d, "इंडिया पॉलिसी/कॉर्पोरेट न्यूज़")
+    elif is_crypto:
+        d = "BUY" if alert.get("sentiment") == "BULLISH" else "SELL"
+        add("BTCUSDT", d, "crypto रेगुलेशन/ETF/हैक न्यूज़")
+    elif dovish or hawkish:
+        if dovish:
+            add("XAUUSD", "BUY", "ब्याज दर/महंगाई नरम → डॉलर कमज़ोर → सोना ऊपर")
+            add("EURUSD", "BUY", "डॉलर कमज़ोर")
+            add("BTCUSDT", "BUY", "सस्ता पैसा → रिस्क एसेट ऊपर")
+        else:
+            add("XAUUSD", "SELL", "ब्याज दर/महंगाई ऊँची → डॉलर मज़बूत → सोना नीचे")
+            add("EURUSD", "SELL", "डॉलर मज़बूत")
+    elif "central bank buys gold" in title:
+        add("XAUUSD", "BUY", "सेंट्रल बैंक की सोना खरीद")
+    return ideas
